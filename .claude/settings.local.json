@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__acp__Write",
+      "Bash(npx tsc:*)",
+      "mcp__acp__Edit",
+      "Bash(npx vite build)",
+      "Bash(npm uninstall:*)",
+      "Bash(npm install:*)"
+    ]
+  }
+}
