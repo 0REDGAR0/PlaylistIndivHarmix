@@ -105,6 +105,7 @@ type SuggestionSortKey =
   | "spotifyAlbum"
   | "tidalArtist"
   | "tidalAlbum";
+type SuggestionPageSize = 25 | 50 | 100 | "all";
 
 interface SuggestionReviewData {
   confidence: SuggestionConfidence;
@@ -273,6 +274,27 @@ function confidenceLabel(confidence: SuggestionConfidence): string {
   return "Faible";
 }
 
+function suggestionMatchesSearch(suggestion: SeratoSuggestion, track: SpotifyTrack | undefined, query: string): boolean {
+  const normalizedQuery = normalizeReviewText(query);
+  if (!normalizedQuery) return true;
+
+  const haystack = [
+    track?.name ?? suggestion.title,
+    track ? artistLabel(track) : suggestion.artist,
+    track?.album?.name ?? suggestion.album,
+    track?.isrc ?? suggestion.isrc,
+    suggestion.tidalId,
+    suggestion.tidalTitle,
+    suggestion.tidalArtist,
+    suggestion.tidalAlbum,
+    suggestion.tidalYear,
+    suggestion.tidalKey,
+    suggestion.tidalIsrc,
+  ].map(normalizeReviewText).join(" ");
+
+  return haystack.includes(normalizedQuery);
+}
+
 export function SortView({ onBack, playlistName, userId }: Props) {
   const {
     trackMap,
@@ -315,6 +337,9 @@ export function SortView({ onBack, playlistName, userId }: Props) {
   const [filterCloseTitle, setFilterCloseTitle] = useState(false);
   const [filterHasSeratoKey, setFilterHasSeratoKey] = useState(false);
   const [hideLinkedSuggestions, setHideLinkedSuggestions] = useState(false);
+  const [suggestionSearchQuery, setSuggestionSearchQuery] = useState("");
+  const [suggestionPageSize, setSuggestionPageSize] = useState<SuggestionPageSize>(50);
+  const [suggestionPage, setSuggestionPage] = useState(1);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -360,8 +385,8 @@ export function SortView({ onBack, playlistName, userId }: Props) {
       };
     });
 
-    const sorted = enriched
-      .filter(({ suggestion, data, location }) => {
+    const filtered = enriched
+      .filter(({ suggestion, track, data, location }) => {
         if (suggestionStatusFilter !== "all" && suggestion.status !== suggestionStatusFilter) return false;
         if (suggestionFolderFilter !== "all" && location !== suggestionFolderFilter) return false;
         if (filterSameArtist && !data.sameArtist) return false;
@@ -369,6 +394,7 @@ export function SortView({ onBack, playlistName, userId }: Props) {
         if (filterCloseTitle && !data.sameTitle) return false;
         if (filterHasSeratoKey && !suggestion.seratoHasHarmonic) return false;
         if (hideLinkedSuggestions && seratoLinks[suggestion.spotifyTrackId]) return false;
+        if (!suggestionMatchesSearch(suggestion, track, suggestionSearchQuery)) return false;
         return true;
       })
       .sort((left, right) => {
@@ -402,13 +428,28 @@ export function SortView({ onBack, playlistName, userId }: Props) {
         return getSortValue(left).localeCompare(getSortValue(right), "fr", { sensitivity: "base" });
       });
 
+    const filteredCount = filtered.length;
+    const pageSizeNumber = suggestionPageSize === "all" ? Math.max(filteredCount, 1) : suggestionPageSize;
+    const totalPages = suggestionPageSize === "all" ? 1 : Math.max(1, Math.ceil(filteredCount / pageSizeNumber));
+    const safePage = Math.min(Math.max(1, suggestionPage), totalPages);
+    const pageStartIndex = suggestionPageSize === "all" ? 0 : (safePage - 1) * pageSizeNumber;
+    const pageEndIndex = suggestionPageSize === "all" ? filteredCount : Math.min(filteredCount, pageStartIndex + pageSizeNumber);
+    const paged = filtered.slice(pageStartIndex, pageEndIndex);
+
     return {
-      visible: sorted,
+      visible: filtered,
+      paged,
       activeCount: seratoSuggestions.filter((suggestion) => suggestion.status === "active").length,
       ignoredCount: seratoSuggestions.filter((suggestion) => suggestion.status === "ignored").length,
       strongCount: enriched.filter((item) => item.data.confidence === "strong").length,
       mediumCount: enriched.filter((item) => item.data.confidence === "medium").length,
       weakCount: enriched.filter((item) => item.data.confidence === "weak").length,
+      loadedCount: seratoSuggestions.length,
+      filteredCount,
+      page: safePage,
+      totalPages,
+      pageStart: filteredCount === 0 ? 0 : pageStartIndex + 1,
+      pageEnd: pageEndIndex,
     };
   }, [
     filterCloseTitle,
@@ -419,11 +460,35 @@ export function SortView({ onBack, playlistName, userId }: Props) {
     seratoLinks,
     seratoSuggestions,
     suggestionFolderFilter,
+    suggestionPage,
+    suggestionPageSize,
+    suggestionSearchQuery,
     suggestionSortKey,
     suggestionStatusFilter,
     trackLocationById,
     trackMap,
   ]);
+
+  useEffect(() => {
+    setSuggestionPage(1);
+  }, [
+    filterCloseTitle,
+    filterHasSeratoKey,
+    filterSameAlbum,
+    filterSameArtist,
+    hideLinkedSuggestions,
+    suggestionFolderFilter,
+    suggestionPageSize,
+    suggestionSearchQuery,
+    suggestionSortKey,
+    suggestionStatusFilter,
+  ]);
+
+  useEffect(() => {
+    if (suggestionPage > suggestionReview.totalPages) {
+      setSuggestionPage(suggestionReview.totalPages);
+    }
+  }, [suggestionPage, suggestionReview.totalPages]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1085,10 +1150,25 @@ export function SortView({ onBack, playlistName, userId }: Props) {
             <span>Fort : {suggestionReview.strongCount}</span>
             <span>Moyen : {suggestionReview.mediumCount}</span>
             <span>Faible : {suggestionReview.weakCount}</span>
-            <span>Affichees : {suggestionReview.visible.length}</span>
+            <span>{suggestionReview.visible.length} affichee(s) sur {suggestionReview.loadedCount} suggestion(s) chargee(s)</span>
           </div>
 
           <div className="serato-review__controls">
+            <label className="serato-review__search">
+              Recherche
+              <span className="serato-review__search-box">
+                <input
+                  value={suggestionSearchQuery}
+                  onChange={(event) => setSuggestionSearchQuery(event.target.value)}
+                  placeholder="Artiste, titre, album, ISRC, tidalId..."
+                />
+                {suggestionSearchQuery && (
+                  <button type="button" onClick={() => setSuggestionSearchQuery("")} aria-label="Effacer la recherche">
+                    ×
+                  </button>
+                )}
+              </span>
+            </label>
             <label>
               Statut
               <select value={suggestionStatusFilter} onChange={(event) => setSuggestionStatusFilter(event.target.value as SuggestionStatusFilter)}>
@@ -1138,10 +1218,50 @@ export function SortView({ onBack, playlistName, userId }: Props) {
               <input type="checkbox" checked={hideLinkedSuggestions} onChange={(event) => setHideLinkedSuggestions(event.target.checked)} />
               Masquer deja lies
             </label>
+            <label>
+              Par page
+              <select
+                value={String(suggestionPageSize)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setSuggestionPageSize(value === "all" ? "all" : Number(value) as SuggestionPageSize);
+                }}
+              >
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="all">Toutes</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="serato-review__pagination">
+            <span>
+              {suggestionReview.filteredCount > 0
+                ? `Affichage ${suggestionReview.pageStart}-${suggestionReview.pageEnd} sur ${suggestionReview.filteredCount} suggestion(s) filtree(s)`
+                : "Aucune suggestion filtree"}
+            </span>
+            <div className="serato-review__pager">
+              <button
+                className="track-action"
+                onClick={() => setSuggestionPage((page) => Math.max(1, page - 1))}
+                disabled={suggestionReview.page <= 1 || suggestionPageSize === "all"}
+              >
+                Precedent
+              </button>
+              <span>Page {suggestionReview.page} / {suggestionReview.totalPages}</span>
+              <button
+                className="track-action"
+                onClick={() => setSuggestionPage((page) => Math.min(suggestionReview.totalPages, page + 1))}
+                disabled={suggestionReview.page >= suggestionReview.totalPages || suggestionPageSize === "all"}
+              >
+                Suivant
+              </button>
+            </div>
           </div>
 
           <div className="serato-review__list">
-            {suggestionReview.visible.map(({ suggestion, track, data }) => {
+            {suggestionReview.paged.map(({ suggestion, track, data }) => {
               const spotifyIsrc = track?.isrc ?? suggestion.isrc;
               const tidalIsrc = suggestion.tidalIsrc?.trim();
               const isVerifiedCandidate = Boolean(

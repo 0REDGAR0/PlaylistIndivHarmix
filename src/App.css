@@ -709,6 +709,71 @@ body {
   font-size: 0.75rem;
 }
 
+.serato-review__search {
+  flex: 1 1 280px;
+}
+
+.serato-review__search-box {
+  display: flex;
+  align-items: center;
+  min-width: 220px;
+  flex: 1;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.serato-review__search-box input {
+  width: 100%;
+  height: 28px;
+  padding: 0 0.55rem;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.serato-review__search-box input::placeholder {
+  color: var(--text-secondary);
+}
+
+.serato-review__search-box button {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.serato-review__search-box button:hover {
+  color: var(--accent);
+}
+
+.serato-review__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.serato-review__pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
 .serato-review__list {
   display: flex;
   flex-direction: column;
@@ -1872,7 +1937,8 @@ body {
   }
 
   .serato-review__controls label,
-  .serato-review__controls select {
+  .serato-review__controls select,
+  .serato-review__search-box {
     width: 100%;
   }
 

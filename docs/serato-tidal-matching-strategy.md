@@ -60,6 +60,12 @@ The review panel provides filters for larger suggestion sets:
 - Serato BPM/Key available in local XML metadata.
 - Hide tracks already linked to a TIDAL ID.
 
+The review panel also provides a text search. It searches across Spotify title, artist, album, ISRC, TIDAL ID, TIDAL title, artist, album, year, key, and TIDAL ISRC when present. Search is case-insensitive and accent-insensitive, so queries such as `jul`, `asalto`, `100320317`, or `la zone` can quickly narrow the suggestion list.
+
+Search combines with the active filters and sort. It is only a navigation aid and must not validate a mapping automatically.
+
+The review list is paginated locally after filters, search, and sort are applied. Page sizes are 25, 50, 100, or all filtered suggestions, with 50 as the default. Pagination changes only what is visible on screen; it does not change validation or application rules.
+
 Suggestions are sorted by confidence by default, with optional sorts by Spotify artist/title/album or TIDAL artist/album.
 
 Confidence levels are visual aids only:
@@ -69,6 +75,8 @@ Confidence levels are visual aids only:
 - `Faible`: partial match only.
 
 These levels must never promote a suggestion to `linked_verified`. They only help decide which suggestions to inspect first.
+
+Accepting a suggestion from any page remains manual unless a TIDAL ISRC exists and exactly equals the Spotify ISRC.
 
 ## Local Catalog Scripts
 
