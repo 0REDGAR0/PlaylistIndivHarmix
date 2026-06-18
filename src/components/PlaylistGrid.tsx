@@ -42,20 +42,38 @@ function readSessionCache(userId: string): SpotifyPlaylist[] | null {
 
     const cached = JSON.parse(raw) as PlaylistCache;
     if (cached.userId !== userId) return null;
-    memoryCache = cached;
-    return cached.playlists;
+    const playlists = dedupePlaylists(cached.playlists);
+    memoryCache = { userId, playlists };
+    return playlists;
   } catch {
     return null;
   }
 }
 
 function writeSessionCache(userId: string, playlists: SpotifyPlaylist[]) {
-  memoryCache = { userId, playlists };
+  const dedupedPlaylists = dedupePlaylists(playlists);
+  memoryCache = { userId, playlists: dedupedPlaylists };
   try {
     sessionStorage.setItem(PLAYLIST_CACHE_KEY, JSON.stringify(memoryCache));
   } catch {
     // Non-critical: keep the in-memory cache for this tab.
   }
+}
+
+function dedupePlaylists(playlists: SpotifyPlaylist[]): SpotifyPlaylist[] {
+  const seen = new Set<string>();
+  const deduped: SpotifyPlaylist[] = [];
+
+  for (const playlist of playlists) {
+    if (seen.has(playlist.id)) {
+      debugPlaylists(`duplicate playlist ignored: ${playlist.id}`);
+      continue;
+    }
+    seen.add(playlist.id);
+    deduped.push(playlist);
+  }
+
+  return deduped;
 }
 
 export function clearPlaylistGridCache() {
@@ -67,7 +85,7 @@ export function clearPlaylistGridCache() {
 
 function getCachedPlaylists(userId: string): SpotifyPlaylist[] | null {
   if (memoryCache?.userId === userId) {
-    return memoryCache.playlists;
+    return dedupePlaylists(memoryCache.playlists);
   }
   return readSessionCache(userId);
 }

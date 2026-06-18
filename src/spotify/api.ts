@@ -172,6 +172,10 @@ export interface SpotifyAlbum {
   images: SpotifyImage[];
 }
 
+export interface SpotifyExternalIds {
+  isrc?: string;
+}
+
 export interface SpotifyTrack {
   id: string;
   name: string;
@@ -179,12 +183,22 @@ export interface SpotifyTrack {
   album: SpotifyAlbum;
   duration_ms: number;
   uri: string;
+  external_ids?: SpotifyExternalIds;
+  isrc?: string;
   bpm?: number;
   musicalKey?: string;
   camelotKey?: string;
-  harmonicSource?: "manual" | "getsongbpm" | "unknown";
+  harmonicSource?: "manual" | "getsongbpm" | "serato_tidal" | "unknown";
   harmonicConfidence?: number;
-  harmonicStatus?: "missing" | "found" | "manual" | "not_found" | "not_configured";
+  harmonicStatus?:
+    | "missing"
+    | "serato_available"
+    | "serato_unlinked"
+    | "found"
+    | "manual"
+    | "error"
+    | "not_found"
+    | "not_configured";
 }
 
 export interface SpotifyUser {
@@ -322,7 +336,7 @@ export async function playTrack(deviceId: string, uri: string): Promise<void> {
 export async function fetchPlaylistTracks(playlistId: string): Promise<SpotifyTrack[]> {
   const tracks: SpotifyTrack[] = [];
   let url: string | null =
-    `${BASE}/playlists/${playlistId}/tracks?limit=100&fields=next,items(track(id,name,uri,duration_ms,artists(id,name),album(id,name,images)))`;
+    `${BASE}/playlists/${playlistId}/tracks?limit=100&fields=next,items(track(id,name,uri,duration_ms,external_ids,artists(id,name),album(id,name,images)))`;
 
   while (url) {
     const res = await fetchWithToken(url);
@@ -331,7 +345,10 @@ export async function fetchPlaylistTracks(playlistId: string): Promise<SpotifyTr
     for (const item of data.items) {
       // Podcast episodes or local files have null track.
       if (item.track && item.track.id) {
-        tracks.push(item.track);
+        tracks.push({
+          ...item.track,
+          isrc: item.track.external_ids?.isrc,
+        });
       }
     }
 

@@ -7,9 +7,9 @@ import { useGenre } from "../store/GenreContext";
 import { usePlayer } from "../store/PlayerContext";
 import { DraggableTrackItem } from "./DraggableTrackItem";
 import { HarmonicEditModal } from "./HarmonicEditModal";
+import { SeratoLinkModal } from "./SeratoLinkModal";
 import type { SpotifyTrack } from "../spotify/api";
 import { useState } from "react";
-import { searchHarmonicData } from "../services/harmonicData";
 
 interface Props {
   onSendToFolder: (trackId: string, folderId: string) => void;
@@ -21,17 +21,17 @@ export function UnclassifiedQueue({ onSendToFolder }: Props) {
     getTrack,
     folders,
     chains,
+    seratoLinks,
     createChain,
     addTrackToChain,
     removeTrackFromChain,
     deleteChain,
     getChainForTrack,
-    updateTrackHarmonicData,
   } = useGenre();
   const { play, currentTrackUri, elementActivated } = usePlayer();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTrack, setEditingTrack] = useState<SpotifyTrack | null>(null);
-  const [fetchingTrackId, setFetchingTrackId] = useState<string | null>(null);
+  const [linkingTrack, setLinkingTrack] = useState<SpotifyTrack | null>(null);
 
   const { setNodeRef } = useDroppable({ id: "unclassified" });
 
@@ -76,20 +76,6 @@ export function UnclassifiedQueue({ onSendToFolder }: Props) {
       chainIndex: chain.trackIds.indexOf(trackId),
       chainSize: chain.trackIds.length,
     };
-  }
-
-  async function handleFetchHarmonic(track: SpotifyTrack) {
-    setFetchingTrackId(track.id);
-    const result = await searchHarmonicData(track);
-    updateTrackHarmonicData(track.id, {
-      bpm: result.bpm,
-      musicalKey: result.musicalKey,
-      camelotKey: result.camelotKey,
-      harmonicSource: result.source,
-      harmonicConfidence: result.confidence,
-      harmonicStatus: result.status,
-    });
-    setFetchingTrackId(null);
   }
 
   return (
@@ -173,10 +159,10 @@ export function UnclassifiedQueue({ onSendToFolder }: Props) {
                   track={track}
                   isPlaying={track.uri === currentTrackUri}
                   isSelected={selectedIds.includes(track.id)}
+                  seratoLink={seratoLinks[track.id]}
                   onToggleSelect={toggleSelected}
                   onEditHarmonic={setEditingTrack}
-                  onFetchHarmonic={handleFetchHarmonic}
-                  isFetchingHarmonic={fetchingTrackId === track.id}
+                  onLinkSerato={setLinkingTrack}
                   {...getChainInfo(track.id)}
                   availableChains={chains}
                   onAddToChain={addTrackToChain}
@@ -210,6 +196,9 @@ export function UnclassifiedQueue({ onSendToFolder }: Props) {
 
       {editingTrack && (
         <HarmonicEditModal track={editingTrack} onClose={() => setEditingTrack(null)} />
+      )}
+      {linkingTrack && (
+        <SeratoLinkModal track={linkingTrack} onClose={() => setLinkingTrack(null)} />
       )}
     </div>
   );

@@ -19,7 +19,24 @@ function formatDuration(ms: number): string {
 function formatHarmonic(track: SpotifyTrack): string {
   const bpm = typeof track.bpm === "number" ? `${Math.round(track.bpm)} BPM` : "BPM --";
   const camelot = track.camelotKey ? `Camelot ${track.camelotKey}` : "Camelot --";
-  return `${bpm} · ${camelot} · ${track.harmonicStatus ?? "missing"}`;
+  const status = (() => {
+    switch (track.harmonicStatus ?? "missing") {
+      case "found":
+        return "trouvé";
+      case "manual":
+        return "manuel";
+      case "not_found":
+        return "introuvable";
+      case "not_configured":
+        return "non configuré";
+      case "error":
+        return "erreur";
+      case "missing":
+      default:
+        return "manquant";
+    }
+  })();
+  return `${bpm} · ${camelot} · ${status}`;
 }
 
 const playlistTrackRequests = new Map<string, Promise<SpotifyTrack[]>>();

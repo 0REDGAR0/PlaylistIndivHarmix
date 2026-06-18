@@ -9,20 +9,20 @@ import { usePlayer } from "../store/PlayerContext";
 import { DraggableTrackItem } from "./DraggableTrackItem";
 import { HarmonicEditModal } from "./HarmonicEditModal";
 import { NewFolderModal } from "./NewFolderModal";
+import { SeratoLinkModal } from "./SeratoLinkModal";
 import type { SpotifyTrack } from "../spotify/api";
-import { searchHarmonicData } from "../services/harmonicData";
 
 function FolderDropZone({ folder }: { folder: GenreFolder }) {
   const {
     getTrack,
     deleteFolder,
     chains,
+    seratoLinks,
     createChain,
     addTrackToChain,
     removeTrackFromChain,
     deleteChain,
     getChainForTrack,
-    updateTrackHarmonicData,
   } = useGenre();
   const { currentTrackUri } = usePlayer();
   const { setNodeRef } = useDroppable({ id: `folder:${folder.id}` });
@@ -30,7 +30,7 @@ function FolderDropZone({ folder }: { folder: GenreFolder }) {
   const [collapsed, setCollapsed] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTrack, setEditingTrack] = useState<SpotifyTrack | null>(null);
-  const [fetchingTrackId, setFetchingTrackId] = useState<string | null>(null);
+  const [linkingTrack, setLinkingTrack] = useState<SpotifyTrack | null>(null);
 
   const tracks = folder.trackIds
     .map((id) => getTrack(id))
@@ -55,20 +55,6 @@ function FolderDropZone({ folder }: { folder: GenreFolder }) {
       chainIndex: chain.trackIds.indexOf(trackId),
       chainSize: chain.trackIds.length,
     };
-  }
-
-  async function handleFetchHarmonic(track: SpotifyTrack) {
-    setFetchingTrackId(track.id);
-    const result = await searchHarmonicData(track);
-    updateTrackHarmonicData(track.id, {
-      bpm: result.bpm,
-      musicalKey: result.musicalKey,
-      camelotKey: result.camelotKey,
-      harmonicSource: result.source,
-      harmonicConfidence: result.confidence,
-      harmonicStatus: result.status,
-    });
-    setFetchingTrackId(null);
   }
 
   return (
@@ -118,10 +104,10 @@ function FolderDropZone({ folder }: { folder: GenreFolder }) {
                 isPlaying={track.uri === currentTrackUri}
                 compact
                 isSelected={selectedIds.includes(track.id)}
+                seratoLink={seratoLinks[track.id]}
                 onToggleSelect={toggleSelected}
                 onEditHarmonic={setEditingTrack}
-                onFetchHarmonic={handleFetchHarmonic}
-                isFetchingHarmonic={fetchingTrackId === track.id}
+                onLinkSerato={setLinkingTrack}
                 {...getChainInfo(track.id)}
                 availableChains={chains}
                 onAddToChain={addTrackToChain}
@@ -135,6 +121,9 @@ function FolderDropZone({ folder }: { folder: GenreFolder }) {
           )}
           {editingTrack && (
             <HarmonicEditModal track={editingTrack} onClose={() => setEditingTrack(null)} />
+          )}
+          {linkingTrack && (
+            <SeratoLinkModal track={linkingTrack} onClose={() => setLinkingTrack(null)} />
           )}
         </div>
       )}

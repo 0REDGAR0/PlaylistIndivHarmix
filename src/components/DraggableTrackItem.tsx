@@ -2,16 +2,17 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { SpotifyTrack } from "../spotify/api";
 import type { TrackChain } from "../services/exportPlanning";
+import type { SeratoLink } from "../store/GenreContext";
 
 interface Props {
   track: SpotifyTrack;
   isPlaying: boolean;
   compact?: boolean;
   isSelected?: boolean;
-  isFetchingHarmonic?: boolean;
+  seratoLink?: SeratoLink;
   onToggleSelect?: (trackId: string) => void;
   onEditHarmonic?: (track: SpotifyTrack) => void;
-  onFetchHarmonic?: (track: SpotifyTrack) => void;
+  onLinkSerato?: (track: SpotifyTrack) => void;
   chain?: TrackChain;
   chainIndex?: number;
   chainSize?: number;
@@ -29,8 +30,43 @@ function formatCamelot(track: SpotifyTrack): string {
   return track.camelotKey ? `Camelot ${track.camelotKey}` : "Camelot --";
 }
 
-function formatStatus(track: SpotifyTrack): string {
-  return track.harmonicStatus ?? "missing";
+function hasCompleteHarmonicData(track: SpotifyTrack): boolean {
+  return typeof track.bpm === "number" && Boolean(track.camelotKey);
+}
+
+function formatStatus(track: SpotifyTrack, seratoLink?: SeratoLink): string {
+  if (track.harmonicSource === "serato_tidal" && hasCompleteHarmonicData(track)) {
+    switch (seratoLink?.validationStatus) {
+      case "linked_verified":
+        return "Serato verifie ISRC";
+      case "linked_manual":
+        return "Serato manuel";
+      case "linked_unverified":
+      default:
+        return "Serato non verifie";
+    }
+  }
+
+  if (track.harmonicSource === "getsongbpm" && !hasCompleteHarmonicData(track)) {
+    return "non lie";
+  }
+
+  switch (track.harmonicStatus ?? "serato_unlinked") {
+    case "found":
+      return "trouve";
+    case "manual":
+      return "manuel";
+    case "serato_available":
+      return "Serato disponible";
+    case "error":
+      return "erreur locale";
+    case "serato_unlinked":
+    case "missing":
+    case "not_found":
+    case "not_configured":
+    default:
+      return "non lie";
+  }
 }
 
 export function DraggableTrackItem({
@@ -38,10 +74,10 @@ export function DraggableTrackItem({
   isPlaying,
   compact,
   isSelected,
-  isFetchingHarmonic,
+  seratoLink,
   onToggleSelect,
   onEditHarmonic,
-  onFetchHarmonic,
+  onLinkSerato,
   chain,
   chainIndex,
   chainSize,
@@ -66,8 +102,8 @@ export function DraggableTrackItem({
   };
 
   const thumb = track.album.images[track.album.images.length - 1]?.url;
-  const chainLabel = chain ? `Chaîne ${(chainIndex ?? 0) + 1}/${chainSize ?? chain.trackIds.length}` : null;
-  const harmonicLabel = `${formatBpm(track)} · ${formatCamelot(track)} · ${formatStatus(track)}`;
+  const chainLabel = chain ? `Chaine ${(chainIndex ?? 0) + 1}/${chainSize ?? chain.trackIds.length}` : null;
+  const harmonicLabel = `${formatBpm(track)} - ${formatCamelot(track)} - ${formatStatus(track, seratoLink)}`;
 
   const selectButton = onToggleSelect ? (
     <button
@@ -77,24 +113,23 @@ export function DraggableTrackItem({
         onToggleSelect(track.id);
       }}
       onPointerDown={(event) => event.stopPropagation()}
-      title="Sélectionner"
+      title="Selectionner"
     >
       {isSelected ? "✓" : "+"}
     </button>
   ) : null;
 
-  const fetchButton = onFetchHarmonic ? (
+  const seratoLinkButton = onLinkSerato && !hasCompleteHarmonicData(track) ? (
     <button
       className="track-action"
       onClick={(event) => {
         event.stopPropagation();
-        onFetchHarmonic(track);
+        onLinkSerato(track);
       }}
       onPointerDown={(event) => event.stopPropagation()}
-      disabled={isFetchingHarmonic}
-      title="Récupérer BPM/gamme"
+      title="Associer un ID TIDAL analyse par Serato"
     >
-      {isFetchingHarmonic ? "..." : "Récupérer"}
+      Lier Serato
     </button>
   ) : null;
 
@@ -106,9 +141,9 @@ export function DraggableTrackItem({
         onEditHarmonic?.(track);
       }}
       onPointerDown={(event) => event.stopPropagation()}
-      title="Éditer BPM/gamme"
+      title="Editer BPM/gamme"
     >
-      Éditer
+      Editer
     </button>
   );
 
@@ -122,7 +157,7 @@ export function DraggableTrackItem({
             onRemoveFromChain(track.id);
           }}
           onPointerDown={(event) => event.stopPropagation()}
-          title="Retirer de la chaîne"
+          title="Retirer de la chaine"
         >
           Retirer
         </button>
@@ -135,7 +170,7 @@ export function DraggableTrackItem({
             onDeleteChain(chain.id);
           }}
           onPointerDown={(event) => event.stopPropagation()}
-          title="Supprimer la chaîne"
+          title="Supprimer la chaine"
         >
           Suppr.
         </button>
@@ -154,12 +189,12 @@ export function DraggableTrackItem({
       }}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
-      title="Ajouter à une chaîne"
+      title="Ajouter a une chaine"
     >
       <option value="">Ajouter</option>
       {availableChains.map((availableChain, index) => (
         <option key={availableChain.id} value={availableChain.id}>
-          {availableChain.name || `Chaîne ${index + 1}`}
+          {availableChain.name || `Chaine ${index + 1}`}
         </option>
       ))}
     </select>
@@ -174,7 +209,7 @@ export function DraggableTrackItem({
         {...attributes}
         {...listeners}
       >
-        <span className="sort-track-compact__grip">⠿</span>
+        <span className="sort-track-compact__grip">+</span>
         {selectButton}
         <span className="sort-track-compact__name">{track.name}</span>
         <span className="track-harmonic track-harmonic--compact">{harmonicLabel}</span>
@@ -183,7 +218,7 @@ export function DraggableTrackItem({
           {track.artists.map((a) => a.name).join(", ")}
         </span>
         {addToChainSelect}
-        {fetchButton}
+        {seratoLinkButton}
         {editButton}
         {chainActions}
       </div>
@@ -198,7 +233,7 @@ export function DraggableTrackItem({
       {...attributes}
       {...listeners}
     >
-      <span className="sort-track__grip">⠿</span>
+      <span className="sort-track__grip">+</span>
       {selectButton}
       {thumb ? (
         <img className="sort-track__thumb" src={thumb} alt="" loading="lazy" />
@@ -214,7 +249,7 @@ export function DraggableTrackItem({
       </div>
       {chainLabel && <span className="track-chain-badge">{chainLabel}</span>}
       {addToChainSelect}
-      {fetchButton}
+      {seratoLinkButton}
       {editButton}
       {chainActions}
       {isPlaying && (

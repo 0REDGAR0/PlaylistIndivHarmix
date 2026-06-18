@@ -15,6 +15,7 @@ import {
   orderUnitsHarmonically,
   type TrackChain,
 } from "../services/exportPlanning";
+import type { SeratoTidalMetadata } from "../services/harmonicData";
 
 // ---------------------------------------------------------------------------
 // Palette (8 vivid colors harmonious with the amber theme)
@@ -44,6 +45,14 @@ export interface GenreFolder {
   trackIds: string[];
 }
 
+export type SeratoLinkValidationStatus = "linked_unverified" | "linked_verified" | "linked_manual";
+
+export interface SeratoLink {
+  tidalId: string;
+  validationStatus: SeratoLinkValidationStatus;
+  validationSource?: string;
+}
+
 interface GenreState {
   /** All tracks keyed by id for O(1) lookup */
   trackMap: Map<string, SpotifyTrack>;
@@ -53,6 +62,8 @@ interface GenreState {
   folders: GenreFolder[];
   /** Fixed ordered chains of linked tracks */
   chains: TrackChain[];
+  /** Spotify track -> TIDAL ID links for Serato TIDAL analyses */
+  seratoLinks: Record<string, SeratoLink>;
   /** Initialize from an imported playlist */
   initFromTracks: (tracks: SpotifyTrack[]) => void;
   /** Create a new folder */
@@ -77,6 +88,17 @@ interface GenreState {
       "bpm" | "musicalKey" | "camelotKey" | "harmonicSource" | "harmonicConfidence" | "harmonicStatus"
     >,
   ) => void;
+  /** Persist a manual Spotify -> Serato TIDAL link */
+  linkTrackToSeratoTidal: (
+    spotifyTrackId: string,
+    tidalId: string,
+    validationStatus?: SeratoLinkValidationStatus,
+    validationSource?: string,
+  ) => void;
+  /** Remove a manual Spotify -> Serato TIDAL link */
+  unlinkTrackFromSeratoTidal: (spotifyTrackId: string) => void;
+  /** Apply Serato TIDAL BPM/key metadata to a Spotify track */
+  applySeratoTidalMetadata: (spotifyTrackId: string, metadata: SeratoTidalMetadata) => void;
   /** Create a fixed ordered chain */
   createChain: (trackIds: string[], name?: string) => string | null;
   /** Add a track at the end of an existing chain */
@@ -145,6 +167,7 @@ interface PersistedState {
   unclassified: string[];
   folders: GenreFolder[];
   chains?: TrackChain[];
+  seratoLinks?: Record<string, string | SeratoLink>;
 }
 
 function saveToSession(
@@ -152,18 +175,49 @@ function saveToSession(
   unclassified: string[],
   folders: GenreFolder[],
   chains: TrackChain[],
+  seratoLinks: Record<string, SeratoLink>,
 ) {
   const data: PersistedState = {
     tracks: Array.from(tracks.values()),
     unclassified,
     folders,
     chains,
+    seratoLinks,
   };
   try {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
     // storage full — non-critical
   }
+}
+
+function normalizeSeratoLinks(links?: Record<string, string | SeratoLink>): Record<string, SeratoLink> {
+  if (!links) return {};
+
+  return Object.fromEntries(
+    Object.entries(links).map(([spotifyTrackId, link]) => [
+      spotifyTrackId,
+      typeof link === "string"
+        ? { tidalId: link, validationStatus: "linked_manual" as const, validationSource: "legacy_manual" }
+        : {
+            tidalId: link.tidalId,
+            validationStatus: link.validationStatus ?? "linked_unverified",
+            validationSource: link.validationSource,
+          },
+    ]),
+  );
+}
+
+function normalizeTrackHarmonicState(track: SpotifyTrack): SpotifyTrack {
+  const hasHarmonicData = typeof track.bpm === "number" && Boolean(track.camelotKey);
+  const staleGetSongBpmFailure =
+    track.harmonicSource === "getsongbpm"
+    && !hasHarmonicData
+    && ["error", "not_found", "not_configured"].includes(track.harmonicStatus ?? "");
+
+  return staleGetSongBpmFailure
+    ? { ...track, harmonicSource: "serato_tidal", harmonicStatus: "serato_unlinked", harmonicConfidence: undefined }
+    : track;
 }
 
 function loadFromSession(): PersistedState | null {
@@ -185,7 +239,7 @@ export function GenreProvider({ children }: { children: ReactNode }) {
     const saved = loadFromSession();
     if (saved) {
       const map = new Map<string, SpotifyTrack>();
-      saved.tracks.forEach((t) => map.set(t.id, t));
+      saved.tracks.forEach((t) => map.set(t.id, normalizeTrackHarmonicState(t)));
       return map;
     }
     return new Map();
@@ -206,6 +260,11 @@ export function GenreProvider({ children }: { children: ReactNode }) {
     return saved?.chains ?? [];
   });
 
+  const [seratoLinks, setSeratoLinks] = useState<Record<string, SeratoLink>>(() => {
+    const saved = loadFromSession();
+    return normalizeSeratoLinks(saved?.seratoLinks);
+  });
+
   const initialized = trackMap.size > 0;
 
   // Persist on every change
@@ -220,23 +279,24 @@ export function GenreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (initialized) {
-      saveToSession(trackMap, unclassified, folders, chains);
+      saveToSession(trackMap, unclassified, folders, chains, seratoLinks);
     }
-  }, [trackMap, unclassified, folders, chains, initialized]);
+  }, [trackMap, unclassified, folders, chains, seratoLinks, initialized]);
 
   const initFromTracks = useCallback((tracks: SpotifyTrack[]) => {
     const map = new Map<string, SpotifyTrack>();
     const ids: string[] = [];
     for (const t of tracks) {
       const existing = trackMapRef.current.get(t.id);
+      const normalizedExisting = existing ? normalizeTrackHarmonicState(existing) : undefined;
       map.set(t.id, {
         ...t,
-        bpm: existing?.bpm,
-        musicalKey: existing?.musicalKey,
-        camelotKey: existing?.camelotKey,
-        harmonicSource: existing?.harmonicSource ?? "unknown",
-        harmonicConfidence: existing?.harmonicConfidence,
-        harmonicStatus: existing?.harmonicStatus ?? "missing",
+        bpm: normalizedExisting?.bpm,
+        musicalKey: normalizedExisting?.musicalKey,
+        camelotKey: normalizedExisting?.camelotKey,
+        harmonicSource: normalizedExisting?.harmonicSource ?? "unknown",
+        harmonicConfidence: normalizedExisting?.harmonicConfidence,
+        harmonicStatus: normalizedExisting?.harmonicStatus ?? "serato_unlinked",
       });
       ids.push(t.id);
     }
@@ -345,6 +405,64 @@ export function GenreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const linkTrackToSeratoTidal = useCallback<GenreState["linkTrackToSeratoTidal"]>((spotifyTrackId, tidalId, validationStatus = "linked_manual", validationSource) => {
+    const cleanTidalId = tidalId.trim();
+    if (!cleanTidalId) return;
+
+    setSeratoLinks((prev) => ({
+      ...prev,
+      [spotifyTrackId]: {
+        tidalId: cleanTidalId,
+        validationStatus,
+        validationSource,
+      },
+    }));
+  }, []);
+
+  const unlinkTrackFromSeratoTidal = useCallback((spotifyTrackId: string) => {
+    setSeratoLinks((prev) => {
+      const next = { ...prev };
+      delete next[spotifyTrackId];
+      return next;
+    });
+
+    setTrackMap((prev) => {
+      const track = prev.get(spotifyTrackId);
+      if (!track) return prev;
+
+      const next = new Map(prev);
+      next.set(spotifyTrackId, {
+        ...track,
+        bpm: undefined,
+        musicalKey: undefined,
+        camelotKey: undefined,
+        harmonicSource: "serato_tidal",
+        harmonicConfidence: undefined,
+        harmonicStatus: "serato_unlinked",
+      });
+      return next;
+    });
+  }, []);
+
+  const applySeratoTidalMetadata = useCallback((spotifyTrackId: string, metadata: SeratoTidalMetadata) => {
+    setTrackMap((prev) => {
+      const track = prev.get(spotifyTrackId);
+      if (!track) return prev;
+
+      const next = new Map(prev);
+      next.set(spotifyTrackId, {
+        ...track,
+        bpm: metadata.bpm,
+        musicalKey: metadata.musicalKey,
+        camelotKey: metadata.camelotKey,
+        harmonicSource: "serato_tidal",
+        harmonicConfidence: 1,
+        harmonicStatus: "found",
+      });
+      return next;
+    });
+  }, []);
+
   const createChain = useCallback((trackIds: string[], name?: string): string | null => {
     const ids = uniqueTrackIds(trackIds).filter((trackId) => trackMapRef.current.has(trackId));
     if (ids.length < 2) return null;
@@ -441,6 +559,7 @@ export function GenreProvider({ children }: { children: ReactNode }) {
     setUnclassified([]);
     setFolders([]);
     setChains([]);
+    setSeratoLinks({});
     sessionStorage.removeItem(STORAGE_KEY);
   }, []);
 
@@ -451,6 +570,7 @@ export function GenreProvider({ children }: { children: ReactNode }) {
         unclassified,
         folders,
         chains,
+        seratoLinks,
         initFromTracks,
         createFolder,
         deleteFolder,
@@ -460,6 +580,9 @@ export function GenreProvider({ children }: { children: ReactNode }) {
         reorderUnclassified,
         getTrack,
         updateTrackHarmonicData,
+        linkTrackToSeratoTidal,
+        unlinkTrackFromSeratoTidal,
+        applySeratoTidalMetadata,
         createChain,
         addTrackToChain,
         removeTrackFromChain,

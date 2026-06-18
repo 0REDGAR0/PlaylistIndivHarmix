@@ -1,32 +1,81 @@
 import type { SpotifyTrack } from "../spotify/api";
 
-type HarmonicStatus = "missing" | "found" | "manual" | "not_found" | "not_configured";
+export type HarmonicStatus =
+  | "missing"
+  | "serato_available"
+  | "serato_unlinked"
+  | "found"
+  | "manual"
+  | "error"
+  | "not_found"
+  | "not_configured";
 
 export interface HarmonicDataResult {
   bpm?: number;
   musicalKey?: string;
   camelotKey?: string;
-  source: "manual" | "getsongbpm" | "unknown";
+  source: "manual" | "getsongbpm" | "serato_tidal" | "unknown";
   confidence?: number;
   status: HarmonicStatus;
   message?: string;
 }
 
-interface GetSongBpmCandidate {
-  tempo?: string | number;
-  bpm?: string | number;
-  key?: string;
-  song_key?: string;
-  key_of?: string;
-  title?: string;
-  song_title?: string;
-  artist?: string;
-  artist_name?: string;
-  artists?: string;
+interface HarmonicProxyResponse {
+  status: "found" | "not_found" | "error" | "not_configured";
+  bpm?: number;
+  musicalKey?: string;
+  camelotKey?: string;
+  confidence?: number;
+  source: "getsongbpm";
+  message?: string;
+  rawTitle?: string;
+  rawArtist?: string;
 }
 
-const GETSONGBPM_SEARCH_URL = "https://api.getsongbpm.com/search/";
+export interface SeratoTidalHealth {
+  status: "ok";
+  source: "serato_tidal";
+  directoryConfigured: boolean;
+  directoryExists: boolean;
+}
+
+export interface SeratoTidalSummary {
+  status: "ok";
+  source: "serato_tidal";
+  totalXml: number;
+  withBpm: number;
+  withKey: number;
+  withCamelot: number;
+}
+
+export interface SeratoTidalMetadata {
+  tidalId: string;
+  bpm?: number;
+  musicalKey?: string;
+  camelotKey?: string;
+  source: "serato_tidal";
+  fileName: string;
+  lastWriteTime?: string;
+}
+
+interface SeratoTidalMetadataResponse {
+  status: "ok";
+  source: "serato_tidal";
+  tracks: SeratoTidalMetadata[];
+}
+
+const HARMONIC_PROXY_URL = "http://127.0.0.1:8890/api/harmonic/search";
+const SERATO_TIDAL_HEALTH_URL = "http://127.0.0.1:8890/api/serato-tidal/health";
+const SERATO_TIDAL_SUMMARY_URL = "http://127.0.0.1:8890/api/serato-tidal/summary";
+const SERATO_TIDAL_METADATA_URL = "http://127.0.0.1:8890/api/serato-tidal/metadata";
 const CACHE_PREFIX = "playlist_indiv_harmix_harmonic_data_";
+export const GETSONGBPM_ENABLED = false;
+
+// Future source prepared for Serato TIDAL analyses.
+// Automatic Spotify -> Serato TIDAL matching requires a known equivalent TIDAL ID
+// or a Serato data source that includes title/artist metadata. Do not match by
+// title/artist heuristics here.
+export const SERATO_TIDAL_HARMONIC_SOURCE = "serato_tidal" as const;
 
 const CAMELOT_BY_KEY = new Map<string, string>([
   ["C MAJOR", "8B"],
@@ -65,6 +114,16 @@ const CAMELOT_BY_KEY = new Map<string, string>([
   ["F MAJOR", "7B"],
   ["D MINOR", "7A"],
 ]);
+
+function debugHarmonic(message: string): void {
+  if (import.meta.env.DEV) {
+    console.debug(`[HarmonicData] ${message}`);
+  }
+}
+
+export function isHarmonicLookupConfigured(): boolean {
+  return GETSONGBPM_ENABLED;
+}
 
 function cacheKey(trackId: string): string {
   return `${CACHE_PREFIX}${trackId}`;
@@ -109,140 +168,135 @@ export function musicalKeyToCamelot(key: string): string | undefined {
   return CAMELOT_BY_KEY.get(normalized);
 }
 
-function cleanTrackTitle(title: string): string {
-  return title
-    .replace(/\s*[-–—]\s*(radio edit|extended mix|club mix|original mix|remix|edit|mix|version).*$/i, "")
-    .replace(/\s*\((?:[^)]*(radio edit|extended mix|club mix|original mix|remix|edit|mix|version|feat\.?|ft\.?)[^)]*)\)/gi, "")
-    .replace(/\s*\[(?:[^\]]*(radio edit|extended mix|club mix|original mix|remix|edit|mix|version|feat\.?|ft\.?)[^\]]*)\]/gi, "")
-    .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function uniqueQueries(track: SpotifyTrack): string[] {
-  const artist = track.artists[0]?.name.trim() ?? "";
-  const cleanedTitle = cleanTrackTitle(track.name);
-  const originalTitle = track.name.trim();
-
-  return Array.from(new Set([
-    `${artist} ${cleanedTitle}`.trim(),
-    `${artist} ${originalTitle}`.trim(),
-    cleanedTitle,
-    originalTitle,
-  ].filter(Boolean)));
-}
-
-function parseBpm(value: unknown): number | undefined {
-  const bpm = typeof value === "number" ? value : Number.parseFloat(String(value ?? "").replace(",", "."));
-  return Number.isFinite(bpm) && bpm > 0 ? bpm : undefined;
-}
-
-function pickKey(candidate: GetSongBpmCandidate): string | undefined {
-  return candidate.key ?? candidate.song_key ?? candidate.key_of;
-}
-
-function flattenCandidates(data: unknown): GetSongBpmCandidate[] {
-  if (!data || typeof data !== "object") return [];
-
-  const root = data as Record<string, unknown>;
-  const possibleLists = [
-    root.search,
-    root.songs,
-    root.results,
-    root.response,
-  ];
-
-  for (const list of possibleLists) {
-    if (Array.isArray(list)) return list as GetSongBpmCandidate[];
+function resultFromProxy(data: HarmonicProxyResponse): HarmonicDataResult {
+  if (data.status === "not_configured") {
+    return {
+      source: "getsongbpm",
+      status: "not_configured",
+      message: data.message ?? "GetSongBPM non configuré côté serveur.",
+    };
   }
 
-  return [];
-}
+  if (data.status === "error") {
+    return {
+      source: "getsongbpm",
+      status: "error",
+      message: data.message ?? "Erreur serveur GetSongBPM.",
+    };
+  }
 
-function scoreCandidate(track: SpotifyTrack, candidate: GetSongBpmCandidate): number {
-  const expectedArtist = track.artists[0]?.name.toLowerCase() ?? "";
-  const expectedTitle = cleanTrackTitle(track.name).toLowerCase();
-  const candidateArtist = String(candidate.artist_name ?? candidate.artist ?? candidate.artists ?? "").toLowerCase();
-  const candidateTitle = String(candidate.song_title ?? candidate.title ?? "").toLowerCase();
+  if (data.status === "not_found") {
+    return {
+      source: "getsongbpm",
+      status: "not_found",
+      message: data.message ?? "Aucune donnée BPM/gamme trouvée sur GetSongBPM.",
+    };
+  }
 
-  let score = 0.45;
-  if (candidateArtist.includes(expectedArtist) || expectedArtist.includes(candidateArtist)) score += 0.25;
-  if (candidateTitle.includes(expectedTitle) || expectedTitle.includes(candidateTitle)) score += 0.25;
-  if (parseBpm(candidate.tempo ?? candidate.bpm)) score += 0.03;
-  if (pickKey(candidate)) score += 0.02;
-  return Math.min(score, 1);
-}
-
-function resultFromCandidate(track: SpotifyTrack, candidate: GetSongBpmCandidate): HarmonicDataResult {
-  const musicalKey = pickKey(candidate);
   return {
-    bpm: parseBpm(candidate.tempo ?? candidate.bpm),
-    musicalKey,
-    camelotKey: musicalKey ? musicalKeyToCamelot(musicalKey) : undefined,
+    bpm: data.bpm,
+    musicalKey: data.musicalKey,
+    camelotKey: data.camelotKey ?? (data.musicalKey ? musicalKeyToCamelot(data.musicalKey) : undefined),
     source: "getsongbpm",
-    confidence: scoreCandidate(track, candidate),
+    confidence: data.confidence,
     status: "found",
   };
 }
 
-async function fetchGetSongBpm(query: string, apiKey: string): Promise<GetSongBpmCandidate[]> {
-  const url = new URL(GETSONGBPM_SEARCH_URL);
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("type", "song");
-  url.searchParams.set("lookup", query);
-
-  const response = await fetch(url.toString());
-  if (!response.ok) {
-    throw new Error(`GetSongBPM a répondu ${response.status} ${response.statusText}`);
+async function fetchFromLocalProxy(track: SpotifyTrack): Promise<HarmonicDataResult> {
+  const artist = track.artists[0]?.name.trim();
+  if (!artist || !track.name.trim()) {
+    return {
+      source: "getsongbpm",
+      status: "error",
+      message: "Artiste ou titre manquant pour la recherche BPM/gamme.",
+    };
   }
 
-  return flattenCandidates(await response.json());
+  const url = new URL(HARMONIC_PROXY_URL);
+  url.searchParams.set("artist", artist);
+  url.searchParams.set("title", track.name.trim());
+
+  debugHarmonic(`proxy search for track ${track.id}`);
+  let response: Response;
+  try {
+    response = await fetch(url.toString());
+  } catch {
+    return {
+      source: "getsongbpm",
+      status: "error",
+      message: "Serveur local GetSongBPM indisponible. Lance le backend local.",
+    };
+  }
+
+  const data = await response.json().catch(() => null) as HarmonicProxyResponse | null;
+  if (!data) {
+    return {
+      source: "getsongbpm",
+      status: "error",
+      message: `Réponse serveur GetSongBPM invalide (${response.status}).`,
+    };
+  }
+
+  return resultFromProxy(data);
 }
 
 export async function searchHarmonicData(track: SpotifyTrack, force = false): Promise<HarmonicDataResult> {
+  if (!GETSONGBPM_ENABLED) {
+    return {
+      source: "serato_tidal",
+      status: "serato_unlinked",
+      message: "Association Serato TIDAL requise avant application BPM/gamme.",
+    };
+  }
+
   if (!force) {
     const cached = readCachedResult(track.id);
-    if (cached) return cached;
-  }
-
-  const apiKey = import.meta.env.VITE_GETSONGBPM_API_KEY as string | undefined;
-
-  if (!apiKey) {
-    return {
-      source: "unknown",
-      status: "not_configured",
-      message: "Récupération automatique non configurée : VITE_GETSONGBPM_API_KEY est absente.",
-    };
-  }
-
-  try {
-    for (const query of uniqueQueries(track)) {
-      const candidates = await fetchGetSongBpm(query, apiKey);
-      const best = candidates
-        .map((candidate) => ({ candidate, score: scoreCandidate(track, candidate) }))
-        .sort((a, b) => b.score - a.score)[0];
-
-      if (best?.candidate) {
-        const result = resultFromCandidate(track, best.candidate);
-        if (result.bpm || result.musicalKey) {
-          writeCachedResult(track.id, result);
-          return result;
-        }
-      }
+    if (cached) {
+      debugHarmonic(`cache hit for track ${track.id}`);
+      return cached;
     }
-
-    const result: HarmonicDataResult = {
-      source: "getsongbpm",
-      status: "not_found",
-      message: "Aucune donnée BPM/gamme trouvée sur GetSongBPM.",
-    };
-    writeCachedResult(track.id, result);
-    return result;
-  } catch (error) {
-    return {
-      source: "getsongbpm",
-      status: "not_found",
-      message: error instanceof Error ? error.message : "Erreur GetSongBPM inconnue.",
-    };
   }
+
+  const result = await fetchFromLocalProxy(track);
+  if (result.status === "found" || result.status === "not_found") {
+    writeCachedResult(track.id, result);
+  }
+  return result;
+}
+
+export async function fetchSeratoTidalHealth(): Promise<SeratoTidalHealth> {
+  const response = await fetch(SERATO_TIDAL_HEALTH_URL);
+  const data = await response.json().catch(() => null) as SeratoTidalHealth | null;
+  if (!response.ok || !data || data.source !== SERATO_TIDAL_HARMONIC_SOURCE) {
+    throw new Error("Réponse Serato TIDAL invalide.");
+  }
+  return data;
+}
+
+export async function fetchSeratoTidalSummary(reload = false): Promise<SeratoTidalSummary> {
+  const url = new URL(SERATO_TIDAL_SUMMARY_URL);
+  if (reload) url.searchParams.set("reload", "true");
+
+  const response = await fetch(url.toString());
+  const data = await response.json().catch(() => null) as SeratoTidalSummary | null;
+  if (!response.ok || !data || data.source !== SERATO_TIDAL_HARMONIC_SOURCE) {
+    throw new Error("Résumé Serato TIDAL invalide.");
+  }
+  return data;
+}
+
+export async function fetchSeratoTidalMetadataById(tidalId: string): Promise<SeratoTidalMetadata | null> {
+  const cleanTidalId = tidalId.trim();
+  if (!cleanTidalId) return null;
+
+  const url = new URL(SERATO_TIDAL_METADATA_URL);
+  url.searchParams.set("tidalId", cleanTidalId);
+
+  const response = await fetch(url.toString());
+  const data = await response.json().catch(() => null) as SeratoTidalMetadataResponse | null;
+  if (!response.ok || !data || data.source !== SERATO_TIDAL_HARMONIC_SOURCE) {
+    throw new Error("Recherche Serato TIDAL invalide.");
+  }
+  return data.tracks[0] ?? null;
 }
