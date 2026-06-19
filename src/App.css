@@ -604,6 +604,30 @@ body {
   margin-top: 0.7rem;
 }
 
+.btn-serato-primary {
+  padding: 0.65rem 1.1rem;
+  background: var(--accent);
+  border: none;
+  border-radius: 18px;
+  color: #0a0a0f;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background var(--transition), transform var(--transition);
+  white-space: nowrap;
+}
+
+.btn-serato-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+}
+
+.btn-serato-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .serato-panel__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -626,6 +650,123 @@ body {
   font-size: 0.8rem;
 }
 
+.serato-status-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+
+.serato-status-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.serato-status-badge--ok {
+  border-color: rgba(69, 196, 120, 0.55);
+  color: #45c478;
+}
+
+.serato-status-badge--warn {
+  border-color: rgba(240, 168, 48, 0.5);
+  color: var(--accent-hover);
+}
+
+.serato-workflow-state {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.45rem 0.75rem;
+  margin-top: 0.7rem;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.serato-next-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.8rem;
+  padding: 0.65rem;
+  border: 1px solid rgba(240, 168, 48, 0.32);
+  border-radius: var(--radius-sm);
+  background: rgba(240, 168, 48, 0.08);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.serato-workflow {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.serato-workflow h4 {
+  margin-bottom: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--text-primary);
+}
+
+.serato-workflow ol {
+  display: grid;
+  gap: 0.28rem;
+  padding-left: 1.2rem;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.serato-advanced {
+  margin-top: 0.85rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+}
+
+.serato-advanced summary {
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.serato-advanced summary:hover {
+  color: var(--text-primary);
+}
+
+.serato-advanced__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.7rem;
+  margin-top: 0.75rem;
+}
+
+.serato-advanced__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.65rem;
+  background: rgba(0, 0, 0, 0.14);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.serato-advanced__item span {
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+
 .sr-only-file {
   display: none;
 }
@@ -636,6 +777,10 @@ body {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+}
+
+.serato-review--accepted {
+  border-color: rgba(69, 196, 120, 0.35);
 }
 
 .serato-review__header {
@@ -675,6 +820,21 @@ body {
   margin-bottom: 0.75rem;
   color: var(--text-secondary);
   font-size: 0.8rem;
+}
+
+.serato-review__bulk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  padding: 0.65rem;
+  background: rgba(240, 168, 48, 0.08);
+  border: 1px solid rgba(240, 168, 48, 0.32);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
 }
 
 .serato-review__controls {
@@ -782,6 +942,10 @@ body {
   overflow-y: auto;
 }
 
+.serato-review__list--accepted {
+  max-height: 460px;
+}
+
 .serato-suggestion {
   padding: 0.75rem;
   background: var(--bg-elevated);
@@ -791,6 +955,10 @@ body {
 
 .serato-suggestion--ignored {
   opacity: 0.55;
+}
+
+.serato-suggestion--accepted {
+  border-color: rgba(69, 196, 120, 0.25);
 }
 
 .serato-suggestion__columns {
@@ -1472,6 +1640,36 @@ body {
   max-width: 460px;
 }
 
+.modal--bulk {
+  max-width: 720px;
+}
+
+.bulk-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 0.75rem;
+}
+
+.bulk-preview-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem;
+  padding: 0.55rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.bulk-preview-row strong {
+  color: var(--text-primary);
+}
+
 .modal__field {
   display: flex;
   flex-direction: column;
@@ -1940,6 +2138,10 @@ body {
   .serato-review__controls select,
   .serato-review__search-box {
     width: 100%;
+  }
+
+  .bulk-preview-row {
+    grid-template-columns: 1fr;
   }
 
   .playlist-grid {

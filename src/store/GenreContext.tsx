@@ -51,6 +51,10 @@ export interface SeratoLink {
   tidalId: string;
   validationStatus: SeratoLinkValidationStatus;
   validationSource?: string;
+  tidalTitle?: string;
+  tidalArtist?: string;
+  tidalAlbum?: string;
+  tidalIsrc?: string;
 }
 
 interface GenreState {
@@ -94,6 +98,7 @@ interface GenreState {
     tidalId: string,
     validationStatus?: SeratoLinkValidationStatus,
     validationSource?: string,
+    tidalMetadata?: Pick<SeratoLink, "tidalTitle" | "tidalArtist" | "tidalAlbum" | "tidalIsrc">,
   ) => void;
   /** Remove a manual Spotify -> Serato TIDAL link */
   unlinkTrackFromSeratoTidal: (spotifyTrackId: string) => void;
@@ -203,6 +208,10 @@ function normalizeSeratoLinks(links?: Record<string, string | SeratoLink>): Reco
             tidalId: link.tidalId,
             validationStatus: link.validationStatus ?? "linked_unverified",
             validationSource: link.validationSource,
+            tidalTitle: link.tidalTitle,
+            tidalArtist: link.tidalArtist,
+            tidalAlbum: link.tidalAlbum,
+            tidalIsrc: link.tidalIsrc,
           },
     ]),
   );
@@ -405,7 +414,7 @@ export function GenreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const linkTrackToSeratoTidal = useCallback<GenreState["linkTrackToSeratoTidal"]>((spotifyTrackId, tidalId, validationStatus = "linked_manual", validationSource) => {
+  const linkTrackToSeratoTidal = useCallback<GenreState["linkTrackToSeratoTidal"]>((spotifyTrackId, tidalId, validationStatus = "linked_manual", validationSource, tidalMetadata) => {
     const cleanTidalId = tidalId.trim();
     if (!cleanTidalId) return;
 
@@ -415,6 +424,10 @@ export function GenreProvider({ children }: { children: ReactNode }) {
         tidalId: cleanTidalId,
         validationStatus,
         validationSource,
+        tidalTitle: tidalMetadata?.tidalTitle,
+        tidalArtist: tidalMetadata?.tidalArtist,
+        tidalAlbum: tidalMetadata?.tidalAlbum,
+        tidalIsrc: tidalMetadata?.tidalIsrc,
       },
     }));
   }, []);

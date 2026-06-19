@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -9,7 +9,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { useGenre } from "../store/GenreContext";
+import { useGenre, type SeratoLink, type SeratoLinkValidationStatus } from "../store/GenreContext";
 import { usePlayer } from "../store/PlayerContext";
 import { UnclassifiedQueue } from "./UnclassifiedQueue";
 import { FolderPanel } from "./FolderPanel";
@@ -75,6 +75,14 @@ interface SuggestionImportSummary {
   formatErrors: number;
 }
 
+interface BulkAcceptSummary {
+  accepted: number;
+  alreadyLinked: number;
+  missingTidalIds: number;
+  missingSeratoData: number;
+  verifiedIsrc: number;
+}
+
 interface SeratoSuggestion {
   id: string;
   spotifyTrackId: string;
@@ -106,6 +114,7 @@ type SuggestionSortKey =
   | "tidalArtist"
   | "tidalAlbum";
 type SuggestionPageSize = 25 | 50 | 100 | "all";
+type AcceptedLinkFilter = "all" | "manual" | "unverified" | "verified" | "withHarmonic" | "withoutHarmonic";
 
 interface SuggestionReviewData {
   confidence: SuggestionConfidence;
@@ -113,6 +122,38 @@ interface SuggestionReviewData {
   sameArtist: boolean;
   sameAlbum: boolean;
 }
+
+interface AcceptedSeratoLinkView {
+  track: SpotifyTrack;
+  link: SeratoLink;
+  hasHarmonic: boolean;
+}
+
+interface ReplaceSeratoLinkState {
+  trackId: string;
+  nextTidalId: string;
+  loading: boolean;
+  error: string | null;
+}
+
+interface PersistedSuggestionReviewState {
+  suggestionImportSummary: SuggestionImportSummary | null;
+  suggestionStatusFilter: SuggestionStatusFilter;
+  suggestionFolderFilter: string;
+  suggestionSortKey: SuggestionSortKey;
+  filterSameArtist: boolean;
+  filterSameAlbum: boolean;
+  filterCloseTitle: boolean;
+  filterHasSeratoKey: boolean;
+  hideLinkedSuggestions: boolean;
+  suggestionSearchQuery: string;
+  suggestionPageSize: SuggestionPageSize;
+  suggestionPage: number;
+  suggestionManualAcceptedCount: number;
+}
+
+const SERATO_SUGGESTIONS_STORAGE_KEY = "playlistindivharmix_serato_suggestions";
+const SERATO_SUGGESTIONS_REVIEW_STATE_STORAGE_KEY = "playlistindivharmix_serato_suggestions_review_state";
 
 function csvEscape(value: string | number | undefined): string {
   const text = String(value ?? "");
@@ -295,6 +336,106 @@ function suggestionMatchesSearch(suggestion: SeratoSuggestion, track: SpotifyTra
   return haystack.includes(normalizedQuery);
 }
 
+function linkStatusLabel(status: SeratoLinkValidationStatus): string {
+  switch (status) {
+    case "linked_verified":
+      return "Serato verifie ISRC";
+    case "linked_unverified":
+      return "Serato non verifie";
+    case "linked_manual":
+    default:
+      return "Serato manuel";
+  }
+}
+
+function acceptedLinkMatchesSearch(item: AcceptedSeratoLinkView, query: string): boolean {
+  const normalizedQuery = normalizeReviewText(query);
+  if (!normalizedQuery) return true;
+
+  const haystack = [
+    item.track.name,
+    artistLabel(item.track),
+    item.track.album?.name,
+    item.track.isrc,
+    item.link.tidalId,
+    item.link.tidalTitle,
+    item.link.tidalArtist,
+    item.link.tidalAlbum,
+    item.link.tidalIsrc,
+  ].map(normalizeReviewText).join(" ");
+
+  return haystack.includes(normalizedQuery);
+}
+
+function knownTidalDetailsFromSuggestion(suggestion: SeratoSuggestion | undefined): Pick<SeratoLink, "tidalTitle" | "tidalArtist" | "tidalAlbum" | "tidalIsrc"> | undefined {
+  if (!suggestion) return undefined;
+  return {
+    tidalTitle: suggestion.tidalTitle,
+    tidalArtist: suggestion.tidalArtist,
+    tidalAlbum: suggestion.tidalAlbum,
+    tidalIsrc: suggestion.tidalIsrc,
+  };
+}
+
+function getValidationFromIsrc(track: SpotifyTrack, tidalIsrc: string | undefined): SeratoLinkValidationStatus {
+  const spotifyIsrc = (track.isrc ?? "").trim().toUpperCase();
+  const cleanTidalIsrc = (tidalIsrc ?? "").trim().toUpperCase();
+  return spotifyIsrc && cleanTidalIsrc && spotifyIsrc === cleanTidalIsrc
+    ? "linked_verified"
+    : "linked_manual";
+}
+
+function readStoredSuggestions(): SeratoSuggestion[] {
+  try {
+    const raw = sessionStorage.getItem(SERATO_SUGGESTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is SeratoSuggestion =>
+      typeof item?.id === "string"
+      && typeof item?.spotifyTrackId === "string"
+      && typeof item?.tidalId === "string"
+      && (item.status === "active" || item.status === "ignored"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function readStoredReviewState(): Partial<PersistedSuggestionReviewState> {
+  try {
+    const raw = sessionStorage.getItem(SERATO_SUGGESTIONS_REVIEW_STATE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) as Partial<PersistedSuggestionReviewState> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredSuggestions(suggestions: SeratoSuggestion[]) {
+  try {
+    sessionStorage.setItem(SERATO_SUGGESTIONS_STORAGE_KEY, JSON.stringify(suggestions));
+  } catch {
+    // Persistence is only a convenience for the local review UI.
+  }
+}
+
+function writeStoredReviewState(state: PersistedSuggestionReviewState) {
+  try {
+    sessionStorage.setItem(SERATO_SUGGESTIONS_REVIEW_STATE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Persistence is only a convenience for the local review UI.
+  }
+}
+
+function clearStoredSuggestionReview() {
+  try {
+    sessionStorage.removeItem(SERATO_SUGGESTIONS_STORAGE_KEY);
+    sessionStorage.removeItem(SERATO_SUGGESTIONS_REVIEW_STATE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export function SortView({ onBack, playlistName, userId }: Props) {
   const {
     trackMap,
@@ -309,12 +450,15 @@ export function SortView({ onBack, playlistName, userId }: Props) {
     getHarmonicMissingCount,
     prepareHarmonicOrder,
     linkTrackToSeratoTidal,
+    unlinkTrackFromSeratoTidal,
     applySeratoTidalMetadata,
   } = useGenre();
   const { play, ready, currentTrackUri } = usePlayer();
 
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const suggestionCsvInputRef = useRef<HTMLInputElement | null>(null);
+  const restoredSuggestionsOnLoad = useMemo(readStoredSuggestions, []);
+  const restoredReviewState = useMemo(readStoredReviewState, []);
   const [activeTrack, setActiveTrack] = useState<SpotifyTrack | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
   const [harmonicWarning, setHarmonicWarning] = useState<string | null>(null);
@@ -326,24 +470,34 @@ export function SortView({ onBack, playlistName, userId }: Props) {
   const [isrcDiagnostic, setIsrcDiagnostic] = useState<IsrcDiagnostic | null>(null);
   const [csvImportSummary, setCsvImportSummary] = useState<CsvImportSummary | null>(null);
   const [csvImporting, setCsvImporting] = useState(false);
-  const [seratoSuggestions, setSeratoSuggestions] = useState<SeratoSuggestion[]>([]);
-  const [suggestionImportSummary, setSuggestionImportSummary] = useState<SuggestionImportSummary | null>(null);
+  const [seratoSuggestions, setSeratoSuggestions] = useState<SeratoSuggestion[]>(restoredSuggestionsOnLoad);
+  const [suggestionImportSummary, setSuggestionImportSummary] = useState<SuggestionImportSummary | null>(restoredReviewState.suggestionImportSummary ?? null);
   const [suggestionImporting, setSuggestionImporting] = useState(false);
-  const [suggestionStatusFilter, setSuggestionStatusFilter] = useState<SuggestionStatusFilter>("active");
-  const [suggestionFolderFilter, setSuggestionFolderFilter] = useState("all");
-  const [suggestionSortKey, setSuggestionSortKey] = useState<SuggestionSortKey>("confidence");
-  const [filterSameArtist, setFilterSameArtist] = useState(false);
-  const [filterSameAlbum, setFilterSameAlbum] = useState(false);
-  const [filterCloseTitle, setFilterCloseTitle] = useState(false);
-  const [filterHasSeratoKey, setFilterHasSeratoKey] = useState(false);
-  const [hideLinkedSuggestions, setHideLinkedSuggestions] = useState(false);
-  const [suggestionSearchQuery, setSuggestionSearchQuery] = useState("");
-  const [suggestionPageSize, setSuggestionPageSize] = useState<SuggestionPageSize>(50);
-  const [suggestionPage, setSuggestionPage] = useState(1);
+  const [suggestionStatusFilter, setSuggestionStatusFilter] = useState<SuggestionStatusFilter>(restoredReviewState.suggestionStatusFilter ?? "active");
+  const [suggestionFolderFilter, setSuggestionFolderFilter] = useState(restoredReviewState.suggestionFolderFilter ?? "all");
+  const [suggestionSortKey, setSuggestionSortKey] = useState<SuggestionSortKey>(restoredReviewState.suggestionSortKey ?? "confidence");
+  const [filterSameArtist, setFilterSameArtist] = useState(Boolean(restoredReviewState.filterSameArtist));
+  const [filterSameAlbum, setFilterSameAlbum] = useState(Boolean(restoredReviewState.filterSameAlbum));
+  const [filterCloseTitle, setFilterCloseTitle] = useState(Boolean(restoredReviewState.filterCloseTitle));
+  const [filterHasSeratoKey, setFilterHasSeratoKey] = useState(Boolean(restoredReviewState.filterHasSeratoKey));
+  const [hideLinkedSuggestions, setHideLinkedSuggestions] = useState(Boolean(restoredReviewState.hideLinkedSuggestions));
+  const [suggestionSearchQuery, setSuggestionSearchQuery] = useState(restoredReviewState.suggestionSearchQuery ?? "");
+  const [suggestionPageSize, setSuggestionPageSize] = useState<SuggestionPageSize>(restoredReviewState.suggestionPageSize ?? 50);
+  const [suggestionPage, setSuggestionPage] = useState(restoredReviewState.suggestionPage ?? 1);
+  const [suggestionManualAcceptedCount, setSuggestionManualAcceptedCount] = useState(restoredReviewState.suggestionManualAcceptedCount ?? 0);
+  const [suggestionsRestoredFromSession, setSuggestionsRestoredFromSession] = useState(restoredSuggestionsOnLoad.length > 0);
+  const [bulkPreviewOpen, setBulkPreviewOpen] = useState(false);
+  const [bulkAccepting, setBulkAccepting] = useState(false);
+  const [bulkAcceptSummary, setBulkAcceptSummary] = useState<BulkAcceptSummary | null>(null);
+  const [acceptedLinkFilter, setAcceptedLinkFilter] = useState<AcceptedLinkFilter>("all");
+  const [acceptedLinkSearchQuery, setAcceptedLinkSearchQuery] = useState("");
+  const [replaceSeratoLink, setReplaceSeratoLink] = useState<ReplaceSeratoLinkState | null>(null);
+  const [seratoPrepareAttempted, setSeratoPrepareAttempted] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
   );
+  const reviewFiltersInitializedRef = useRef(false);
 
   const allSortedTracks = useCallback((): SpotifyTrack[] => {
     const ids = [...folders.flatMap((folder) => folder.trackIds), ...unclassified];
@@ -364,6 +518,63 @@ export function SortView({ onBack, playlistName, userId }: Props) {
       remaining: Math.max(0, tracks.length - linked),
     };
   }, [allSortedTracks, seratoLinks]);
+
+  const seratoWorkflowStatus = useMemo(() => {
+    const tracks = allSortedTracks();
+    const totalTracks = tracks.length;
+    const seratoReady = Boolean(seratoSummary && seratoSummary.totalXml > 0);
+    const isrcOk = totalTracks > 0 && mappingCoverage.withIsrc === totalTracks;
+    const suggestionsLoaded = seratoSuggestions.length > 0;
+    const acceptedManualLinks = Object.values(seratoLinks).filter((link) => link.validationStatus === "linked_manual").length;
+
+    return {
+      totalTracks,
+      seratoReady,
+      isrcOk,
+      suggestionsLoaded,
+      acceptedManualLinks,
+    };
+  }, [allSortedTracks, mappingCoverage.withIsrc, seratoLinks, seratoSuggestions.length, seratoSummary]);
+
+  const acceptedSeratoLinks = useMemo(() => {
+    const allLinks: AcceptedSeratoLinkView[] = Object.entries(seratoLinks)
+      .map(([trackId, link]) => {
+        const track = trackMap.get(trackId);
+        if (!track) return null;
+        return {
+          track,
+          link,
+          hasHarmonic: track.harmonicSource === "serato_tidal" && typeof track.bpm === "number" && Boolean(track.camelotKey),
+        };
+      })
+      .filter((item): item is AcceptedSeratoLinkView => item !== null)
+      .sort((left, right) => {
+        const artistCompare = artistLabel(left.track).localeCompare(artistLabel(right.track), "fr", { sensitivity: "base" });
+        if (artistCompare !== 0) return artistCompare;
+        return left.track.name.localeCompare(right.track.name, "fr", { sensitivity: "base" });
+      });
+
+    const counts = {
+      total: allLinks.length,
+      manual: allLinks.filter((item) => item.link.validationStatus === "linked_manual").length,
+      unverified: allLinks.filter((item) => item.link.validationStatus === "linked_unverified").length,
+      verified: allLinks.filter((item) => item.link.validationStatus === "linked_verified").length,
+      withHarmonic: allLinks.filter((item) => item.hasHarmonic).length,
+      withoutHarmonic: allLinks.filter((item) => !item.hasHarmonic).length,
+    };
+
+    const filtered = allLinks.filter((item) => {
+      if (acceptedLinkFilter === "manual" && item.link.validationStatus !== "linked_manual") return false;
+      if (acceptedLinkFilter === "unverified" && item.link.validationStatus !== "linked_unverified") return false;
+      if (acceptedLinkFilter === "verified" && item.link.validationStatus !== "linked_verified") return false;
+      if (acceptedLinkFilter === "withHarmonic" && !item.hasHarmonic) return false;
+      if (acceptedLinkFilter === "withoutHarmonic" && item.hasHarmonic) return false;
+      if (!acceptedLinkMatchesSearch(item, acceptedLinkSearchQuery)) return false;
+      return true;
+    });
+
+    return { all: allLinks, filtered, counts };
+  }, [acceptedLinkFilter, acceptedLinkSearchQuery, seratoLinks, trackMap]);
 
   const trackLocationById = useMemo(() => {
     const locations = new Map<string, string>();
@@ -469,7 +680,22 @@ export function SortView({ onBack, playlistName, userId }: Props) {
     trackMap,
   ]);
 
+  const bulkStrongCandidates = useMemo(() =>
+    suggestionReview.visible.filter(({ suggestion, track, data }) =>
+      suggestion.status === "active"
+      && data.confidence === "strong"
+      && Boolean(track)
+      && Boolean(suggestion.tidalId)
+      && Boolean(suggestion.seratoHasHarmonic)
+      && !seratoLinks[suggestion.spotifyTrackId],
+    ),
+  [seratoLinks, suggestionReview.visible]);
+
   useEffect(() => {
+    if (!reviewFiltersInitializedRef.current) {
+      reviewFiltersInitializedRef.current = true;
+      return;
+    }
     setSuggestionPage(1);
   }, [
     filterCloseTitle,
@@ -489,6 +715,65 @@ export function SortView({ onBack, playlistName, userId }: Props) {
       setSuggestionPage(suggestionReview.totalPages);
     }
   }, [suggestionPage, suggestionReview.totalPages]);
+
+  useEffect(() => {
+    if (seratoSuggestions.length > 0) {
+      writeStoredSuggestions(seratoSuggestions);
+    } else {
+      try {
+        sessionStorage.removeItem(SERATO_SUGGESTIONS_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }, [seratoSuggestions]);
+
+  useEffect(() => {
+    const shouldPersist =
+      seratoSuggestions.length > 0
+      || suggestionImportSummary !== null
+      || suggestionManualAcceptedCount > 0;
+
+    if (!shouldPersist) {
+      try {
+        sessionStorage.removeItem(SERATO_SUGGESTIONS_REVIEW_STATE_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+      return;
+    }
+
+    writeStoredReviewState({
+      suggestionImportSummary,
+      suggestionStatusFilter,
+      suggestionFolderFilter,
+      suggestionSortKey,
+      filterSameArtist,
+      filterSameAlbum,
+      filterCloseTitle,
+      filterHasSeratoKey,
+      hideLinkedSuggestions,
+      suggestionSearchQuery,
+      suggestionPageSize,
+      suggestionPage,
+      suggestionManualAcceptedCount,
+    });
+  }, [
+    filterCloseTitle,
+    filterHasSeratoKey,
+    filterSameAlbum,
+    filterSameArtist,
+    hideLinkedSuggestions,
+    seratoSuggestions.length,
+    suggestionFolderFilter,
+    suggestionImportSummary,
+    suggestionManualAcceptedCount,
+    suggestionPage,
+    suggestionPageSize,
+    suggestionSearchQuery,
+    suggestionSortKey,
+    suggestionStatusFilter,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -627,6 +912,44 @@ export function SortView({ onBack, playlistName, userId }: Props) {
       setSeratoMessage("Analyses Serato disponibles. Il faut une correspondance Spotify -> TIDAL pour appliquer les donnees.");
     } catch (error) {
       setSeratoMessage(error instanceof Error ? error.message : "Lecture Serato TIDAL impossible.");
+    } finally {
+      setSeratoLoading(false);
+    }
+  }
+
+  async function handlePrepareSeratoData() {
+    setSeratoPrepareAttempted(true);
+    setSeratoLoading(true);
+    setSeratoMessage(null);
+
+    try {
+      const [health, summary] = await Promise.all([
+        fetchSeratoTidalHealth(),
+        fetchSeratoTidalSummary(true),
+      ]);
+      setSeratoHealth(health);
+      setSeratoSummary(summary);
+
+      const tracks = allSortedTracks();
+      const diagnostic = {
+        total: tracks.length,
+        withIsrc: tracks.filter((track) => Boolean(track.isrc)).length,
+        withoutIsrc: tracks.filter((track) => !track.isrc).length,
+      };
+      setIsrcDiagnostic(diagnostic);
+
+      if (seratoSuggestions.length > 0) {
+        setSeratoMessage(
+          `Donnees Serato preparees : analyses chargees, ${diagnostic.withIsrc}/${diagnostic.total} ISRC Spotify, ${seratoSuggestions.length} suggestion(s) disponible(s), ${mappingCoverage.linked} lien(s) deja accepte(s).`,
+        );
+        return;
+      }
+
+      setSeratoMessage(
+        "Analyses Serato chargees. Aucune suggestion n'est encore chargee : selectionne le fichier suggestions CSV genere depuis la base locale Serato.",
+      );
+    } catch (error) {
+      setSeratoMessage(error instanceof Error ? error.message : "Preparation Serato impossible.");
     } finally {
       setSeratoLoading(false);
     }
@@ -800,6 +1123,9 @@ export function SortView({ onBack, playlistName, userId }: Props) {
 
       setSeratoSuggestions(suggestions);
       setSuggestionImportSummary(summary);
+      setSuggestionManualAcceptedCount(0);
+      setBulkAcceptSummary(null);
+      setSuggestionsRestoredFromSession(false);
       setSeratoMessage(`Suggestions Serato chargees : ${summary.associated} associee(s), aucune application automatique.`);
     } catch (error) {
       summary.formatErrors += 1;
@@ -915,6 +1241,12 @@ export function SortView({ onBack, playlistName, userId }: Props) {
           tidalId,
           validationStatus,
           validationStatus === "linked_verified" ? "tidal_isrc" : row.validationSource ?? "csv_unverified",
+          {
+            tidalTitle: row.tidalTitle,
+            tidalArtist: row.tidalArtist,
+            tidalAlbum: row.tidalAlbum,
+            tidalIsrc: row.tidalIsrc,
+          },
         );
         applySeratoTidalMetadata(track.id, metadata);
         summary.applied += 1;
@@ -955,9 +1287,10 @@ export function SortView({ onBack, playlistName, userId }: Props) {
         ? "tidal_isrc"
         : "serato_sqlite_suggestion_manual";
 
-      linkTrackToSeratoTidal(track.id, suggestion.tidalId, validationStatus, validationSource);
+      linkTrackToSeratoTidal(track.id, suggestion.tidalId, validationStatus, validationSource, knownTidalDetailsFromSuggestion(suggestion));
       applySeratoTidalMetadata(track.id, metadata);
       setSeratoSuggestions((prev) => prev.filter((item) => item.id !== suggestion.id));
+      setSuggestionManualAcceptedCount((count) => count + 1);
       setSeratoMessage(
         validationStatus === "linked_verified"
           ? "Suggestion appliquee avec validation ISRC exacte."
@@ -984,6 +1317,108 @@ export function SortView({ onBack, playlistName, userId }: Props) {
     );
   }
 
+  function handleResetSuggestionReview() {
+    clearStoredSuggestionReview();
+    setSeratoSuggestions([]);
+    setSuggestionImportSummary(null);
+    setSuggestionStatusFilter("active");
+    setSuggestionFolderFilter("all");
+    setSuggestionSortKey("confidence");
+    setFilterSameArtist(false);
+    setFilterSameAlbum(false);
+    setFilterCloseTitle(false);
+    setFilterHasSeratoKey(false);
+    setHideLinkedSuggestions(false);
+    setSuggestionSearchQuery("");
+    setSuggestionPageSize(50);
+    setSuggestionPage(1);
+    setSuggestionManualAcceptedCount(0);
+    setSuggestionsRestoredFromSession(false);
+    setBulkPreviewOpen(false);
+    setBulkAcceptSummary(null);
+    setSeratoMessage("Revue suggestions reinitialisee.");
+  }
+
+  async function handleConfirmBulkAcceptStrongSuggestions() {
+    const candidates = bulkStrongCandidates;
+    if (candidates.length === 0) {
+      setBulkPreviewOpen(false);
+      setSeratoMessage("Aucune suggestion forte visible eligible.");
+      return;
+    }
+
+    setBulkAccepting(true);
+    const summary: BulkAcceptSummary = {
+      accepted: 0,
+      alreadyLinked: 0,
+      missingTidalIds: 0,
+      missingSeratoData: 0,
+      verifiedIsrc: 0,
+    };
+    const acceptedSuggestionIds = new Set<string>();
+
+    for (const { suggestion, track } of candidates) {
+      if (!track) {
+        summary.missingSeratoData += 1;
+        continue;
+      }
+
+      if (seratoLinks[suggestion.spotifyTrackId]) {
+        summary.alreadyLinked += 1;
+        continue;
+      }
+
+      let metadata;
+      try {
+        metadata = await fetchSeratoTidalMetadataById(suggestion.tidalId);
+      } catch {
+        metadata = null;
+      }
+
+      if (!metadata) {
+        summary.missingTidalIds += 1;
+        continue;
+      }
+
+      const hasSeratoData = typeof metadata.bpm === "number" || Boolean(metadata.camelotKey || metadata.musicalKey);
+      if (!hasSeratoData) {
+        summary.missingSeratoData += 1;
+        continue;
+      }
+
+      const spotifyIsrc = (track.isrc ?? suggestion.isrc ?? "").trim().toUpperCase();
+      const tidalIsrc = (suggestion.tidalIsrc ?? "").trim().toUpperCase();
+      const validationStatus = tidalIsrc && spotifyIsrc && tidalIsrc === spotifyIsrc
+        ? "linked_verified"
+        : "linked_manual";
+
+      if (validationStatus === "linked_verified") summary.verifiedIsrc += 1;
+
+      linkTrackToSeratoTidal(
+        track.id,
+        suggestion.tidalId,
+        validationStatus,
+        validationStatus === "linked_verified" ? "tidal_isrc" : "serato_sqlite_bulk_strong_manual",
+        knownTidalDetailsFromSuggestion(suggestion),
+      );
+      applySeratoTidalMetadata(track.id, metadata);
+      acceptedSuggestionIds.add(suggestion.id);
+      summary.accepted += 1;
+    }
+
+    if (acceptedSuggestionIds.size > 0) {
+      setSeratoSuggestions((prev) => prev.filter((suggestion) => !acceptedSuggestionIds.has(suggestion.id)));
+      setSuggestionManualAcceptedCount((count) => count + acceptedSuggestionIds.size);
+    }
+
+    setBulkAcceptSummary(summary);
+    setBulkAccepting(false);
+    setBulkPreviewOpen(false);
+    setSeratoMessage(
+      `Acceptation groupee terminee : ${summary.accepted} acceptee(s), ${summary.verifiedIsrc} verifiee(s) ISRC, ${summary.missingTidalIds} tidalId introuvable(s), ${summary.missingSeratoData} sans donnees Serato.`,
+    );
+  }
+
   function handleOpenTidal(tidalId: string) {
     window.open(`https://tidal.com/browse/track/${encodeURIComponent(tidalId)}`, "_blank", "noopener,noreferrer");
   }
@@ -994,6 +1429,122 @@ export function SortView({ onBack, playlistName, userId }: Props) {
       setSeratoMessage(`tidalId copie : ${tidalId}`);
     } catch {
       setSeratoMessage(`tidalId : ${tidalId}`);
+    }
+  }
+
+  function findKnownSuggestion(trackId: string, tidalId: string): SeratoSuggestion | undefined {
+    return seratoSuggestions.find((suggestion) =>
+      suggestion.spotifyTrackId === trackId && suggestion.tidalId === tidalId,
+    ) ?? seratoSuggestions.find((suggestion) => suggestion.tidalId === tidalId);
+  }
+
+  function restoreSuggestionFromLink(track: SpotifyTrack, link: SeratoLink) {
+    const source = link.validationSource ?? "";
+    if (!source.includes("suggestion") && !source.includes("bulk_strong")) return;
+
+    const suggestionId = `${track.id}:${link.tidalId}`;
+    setSeratoSuggestions((prev) => {
+      if (prev.some((suggestion) => suggestion.id === suggestionId)) return prev;
+      return [
+        ...prev,
+        {
+          id: suggestionId,
+          spotifyTrackId: track.id,
+          isrc: track.isrc,
+          title: track.name,
+          artist: artistLabel(track),
+          album: track.album?.name,
+          durationMs: String(track.duration_ms),
+          tidalId: link.tidalId,
+          tidalTitle: link.tidalTitle,
+          tidalArtist: link.tidalArtist,
+          tidalAlbum: link.tidalAlbum,
+          tidalIsrc: link.tidalIsrc,
+          validationSource: link.validationSource,
+          suggestionReason: "Restauree apres deliaison depuis l'audit",
+          seratoHasHarmonic: track.harmonicSource === "serato_tidal" && (typeof track.bpm === "number" || Boolean(track.camelotKey || track.musicalKey)),
+          status: "active",
+        },
+      ];
+    });
+  }
+
+  function handleUnlinkAcceptedSeratoLink(item: AcceptedSeratoLinkView) {
+    const confirmed = window.confirm(
+      `Delier le lien Serato du morceau "${item.track.name}" ?\n\nCela retire seulement le lien local Spotify -> TIDAL et les donnees Serato appliquees dans PlaylistIndivHarmix. Aucun fichier Serato et aucune playlist Spotify ne seront modifies.`,
+    );
+    if (!confirmed) return;
+
+    restoreSuggestionFromLink(item.track, item.link);
+    unlinkTrackFromSeratoTidal(item.track.id);
+    setSeratoMessage(`Lien Serato retire pour "${item.track.name}". Le morceau revient a mapper.`);
+  }
+
+  function handleStartReplaceSeratoLink(item: AcceptedSeratoLinkView) {
+    setReplaceSeratoLink({
+      trackId: item.track.id,
+      nextTidalId: item.link.tidalId,
+      loading: false,
+      error: null,
+    });
+  }
+
+  async function handleConfirmReplaceSeratoLink(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!replaceSeratoLink) return;
+
+    const track = getTrack(replaceSeratoLink.trackId);
+    if (!track) {
+      setReplaceSeratoLink((state) => state ? { ...state, error: "Morceau Spotify introuvable." } : state);
+      return;
+    }
+
+    const cleanTidalId = replaceSeratoLink.nextTidalId.trim();
+    if (!cleanTidalId) {
+      setReplaceSeratoLink((state) => state ? { ...state, error: "Saisis un ID TIDAL." } : state);
+      return;
+    }
+
+    setReplaceSeratoLink((state) => state ? { ...state, loading: true, error: null } : state);
+    try {
+      const metadata = await fetchSeratoTidalMetadataById(cleanTidalId);
+      if (!metadata) {
+        setReplaceSeratoLink((state) => state ? { ...state, loading: false, error: "ID TIDAL introuvable dans les analyses Serato." } : state);
+        return;
+      }
+
+      const knownSuggestion = findKnownSuggestion(track.id, cleanTidalId);
+      const currentLink = seratoLinks[track.id];
+      const knownDetails = knownTidalDetailsFromSuggestion(knownSuggestion) ?? (
+        currentLink?.tidalId === cleanTidalId
+          ? {
+              tidalTitle: currentLink.tidalTitle,
+              tidalArtist: currentLink.tidalArtist,
+              tidalAlbum: currentLink.tidalAlbum,
+              tidalIsrc: currentLink.tidalIsrc,
+            }
+          : undefined
+      );
+      const validationStatus = getValidationFromIsrc(track, knownDetails?.tidalIsrc);
+
+      linkTrackToSeratoTidal(
+        track.id,
+        cleanTidalId,
+        validationStatus,
+        validationStatus === "linked_verified" ? "tidal_isrc" : "serato_audit_replace_manual",
+        knownDetails,
+      );
+      applySeratoTidalMetadata(track.id, metadata);
+      setReplaceSeratoLink(null);
+      setSeratoMessage(
+        validationStatus === "linked_verified"
+          ? `Lien remplace pour "${track.name}" avec validation ISRC exacte.`
+          : `Lien remplace pour "${track.name}" comme Serato manuel.`,
+      );
+    } catch (error) {
+      setReplaceSeratoLink((state) => state
+        ? { ...state, loading: false, error: error instanceof Error ? error.message : "Remplacement Serato impossible." }
+        : state);
     }
   }
 
@@ -1020,8 +1571,8 @@ export function SortView({ onBack, playlistName, userId }: Props) {
           {playlistName}
         </button>
         <div className="sort-view__actions">
-          <button className="btn-new-folder" onClick={() => void handleLoadSeratoTidal()} disabled={seratoLoading}>
-            Preparer source Serato TIDAL
+          <button className="btn-new-folder" onClick={() => void handlePrepareSeratoData()} disabled={seratoLoading || suggestionImporting}>
+            {seratoLoading ? "Preparation..." : "Preparer les donnees Serato"}
           </button>
           <button className="btn-new-folder" onClick={handlePrepareHarmonicOrder}>
             Preparer l'ordre harmonique
@@ -1038,65 +1589,125 @@ export function SortView({ onBack, playlistName, userId }: Props) {
           <div>
             <h3 className="serato-panel__title">Source Serato TIDAL</h3>
             <p className="serato-panel__subtitle">
-              Workflow recommande : exporter le template ISRC, completer tidalId avec une source fiable, puis reimporter le CSV.
+              Serato fournit les BPM et tonalites analyses. L'application essaie de retrouver les morceaux TIDAL correspondants pour appliquer ces donnees a la playlist Spotify. Les correspondances sures sont verifiees par ISRC. Les autres restent des suggestions a valider.
             </p>
             <p className="serato-panel__subtitle">
-              Aucun matching titre/artiste flou n'est applique automatiquement.
+              ISRC = identifiant officiel d'un enregistrement musical. Si Spotify et TIDAL ont le meme ISRC, on considere que c'est le meme morceau.
             </p>
           </div>
-          <button className="btn-new-folder" onClick={() => void handleLoadSeratoTidal()} disabled={seratoLoading}>
-            {seratoLoading ? "Chargement..." : "Charger analyses Serato TIDAL"}
+          <button className="btn-serato-primary" onClick={() => void handlePrepareSeratoData()} disabled={seratoLoading || suggestionImporting}>
+            {seratoLoading ? "Preparation..." : "Preparer les donnees Serato"}
           </button>
         </div>
-        <div className="serato-panel__grid">
-          <span>Configure : {seratoHealth?.directoryConfigured ? "oui" : "non"}</span>
-          <span>Dossier trouve : {seratoHealth?.directoryExists ? "oui" : "non"}</span>
-          <span>XML : {formatSeratoCount(seratoSummary?.totalXml)}</span>
-          <span>Avec BPM : {formatSeratoCount(seratoSummary?.withBpm)}</span>
-          <span>Avec Key : {formatSeratoCount(seratoSummary?.withKey)}</span>
-          <span>Avec Camelot : {formatSeratoCount(seratoSummary?.withCamelot)}</span>
-          <span>Spotify avec ISRC : {mappingCoverage.withIsrc}</span>
-          <span>Deja lies TIDAL : {mappingCoverage.linked}</span>
-          <span>Avec Serato BPM/Camelot : {mappingCoverage.withSeratoHarmonic}</span>
-          <span>Restant a mapper : {mappingCoverage.remaining}</span>
+
+        <div className="serato-status-row" aria-label="Etat de preparation Serato">
+          <span className={`serato-status-badge${seratoWorkflowStatus.seratoReady ? " serato-status-badge--ok" : ""}`}>
+            {seratoWorkflowStatus.seratoReady ? "Serato pret" : "Serato non charge"}
+          </span>
+          <span className={`serato-status-badge${seratoWorkflowStatus.isrcOk ? " serato-status-badge--ok" : " serato-status-badge--warn"}`}>
+            {seratoWorkflowStatus.isrcOk ? "ISRC Spotify OK" : "ISRC Spotify a verifier"}
+          </span>
+          <span className={`serato-status-badge${seratoWorkflowStatus.suggestionsLoaded ? " serato-status-badge--ok" : " serato-status-badge--warn"}`}>
+            {seratoWorkflowStatus.suggestionsLoaded ? "Suggestions chargees" : "Suggestions absentes"}
+          </span>
+          <span className="serato-status-badge">
+            Liens manuels acceptes : {seratoWorkflowStatus.acceptedManualLinks}
+          </span>
         </div>
-        <div className="serato-panel__actions">
-          <button className="btn-new-folder" onClick={handleExportSpotifyIsrcCsv}>
-            Exporter CSV ISRC Spotify
-          </button>
-          <button className="btn-new-folder" onClick={handleExportMappingTemplateCsv}>
-            Exporter template mapping ISRC -&gt; TIDAL
-          </button>
-          <button className="btn-new-folder" onClick={() => csvInputRef.current?.click()} disabled={csvImporting}>
-            {csvImporting ? "Import..." : "Importer mapping CSV"}
-          </button>
-          <button className="btn-new-folder" onClick={() => suggestionCsvInputRef.current?.click()} disabled={suggestionImporting}>
-            {suggestionImporting ? "Import..." : "Importer suggestions CSV"}
-          </button>
-          <button className="btn-new-folder" onClick={handleDiagnoseIsrc}>
-            Diagnostiquer ISRC Spotify
-          </button>
-          <input
-            ref={csvInputRef}
-            className="sr-only-file"
-            type="file"
-            accept=".csv,text/csv"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void handleCsvFileSelected(file);
-            }}
-          />
-          <input
-            ref={suggestionCsvInputRef}
-            className="sr-only-file"
-            type="file"
-            accept=".csv,text/csv"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void handleSuggestionCsvFileSelected(file);
-            }}
-          />
+
+        <div className="serato-workflow-state">
+          <span>Analyses Serato chargees : {seratoWorkflowStatus.seratoReady ? "oui" : "non"}</span>
+          <span>Dossier Serato trouve : {seratoHealth?.directoryExists ? "oui" : "non"}</span>
+          <span>Analyses XML : {formatSeratoCount(seratoSummary?.totalXml)}</span>
+          <span>Spotify avec ISRC : {mappingCoverage.withIsrc}/{seratoWorkflowStatus.totalTracks}</span>
+          <span>Suggestions chargees : {seratoSuggestions.length}</span>
+          <span>Suggestions a traiter : {suggestionReview.activeCount}</span>
+          <span>Liens deja acceptes : {mappingCoverage.linked}</span>
         </div>
+
+        {seratoPrepareAttempted && !seratoWorkflowStatus.suggestionsLoaded && (
+          <div className="serato-next-step">
+            <span>Aucune suggestion n'est chargee pour le moment.</span>
+            <button className="btn-new-folder" onClick={() => suggestionCsvInputRef.current?.click()} disabled={suggestionImporting}>
+              {suggestionImporting ? "Import..." : "Importer le fichier suggestions CSV"}
+            </button>
+          </div>
+        )}
+
+        <div className="serato-workflow">
+          <h4>Workflow recommande</h4>
+          <ol>
+            <li>Charger la playlist Spotify.</li>
+            <li>Cliquer sur "Preparer les donnees Serato".</li>
+            <li>Verifier les suggestions Fortes.</li>
+            <li>Utiliser "Accepter les suggestions fortes visibles" si les resultats sont coherents.</li>
+            <li>Corriger dans "Liens Serato acceptes" si necessaire.</li>
+            <li>Preparer l'ordre harmonique.</li>
+            <li>Exporter la playlist triee.</li>
+          </ol>
+        </div>
+
+        <details className="serato-advanced">
+          <summary>Options avancees / Debug</summary>
+          <div className="serato-advanced__grid">
+            <div className="serato-advanced__item">
+              <button className="btn-new-folder" onClick={handleExportSpotifyIsrcCsv}>
+                Exporter CSV ISRC Spotify
+              </button>
+              <span>Export technique des IDs Spotify et ISRC.</span>
+            </div>
+            <div className="serato-advanced__item">
+              <button className="btn-new-folder" onClick={handleExportMappingTemplateCsv}>
+                Exporter template mapping ISRC -&gt; TIDAL
+              </button>
+              <span>Ancien workflow manuel pour completer des tidalId a la main.</span>
+            </div>
+            <div className="serato-advanced__item">
+              <button className="btn-new-folder" onClick={() => csvInputRef.current?.click()} disabled={csvImporting}>
+                {csvImporting ? "Import..." : "Importer mapping CSV"}
+              </button>
+              <span>Importe un mapping direct Spotify -&gt; TIDAL deja prepare.</span>
+            </div>
+            <div className="serato-advanced__item">
+              <button className="btn-new-folder" onClick={() => suggestionCsvInputRef.current?.click()} disabled={suggestionImporting}>
+                {suggestionImporting ? "Import..." : "Importer suggestions CSV"}
+              </button>
+              <span>Charge les suggestions generees depuis la base locale Serato.</span>
+            </div>
+            <div className="serato-advanced__item">
+              <button className="btn-new-folder" onClick={handleDiagnoseIsrc}>
+                Diagnostiquer ISRC Spotify
+              </button>
+              <span>Verifie combien de titres Spotify possedent un ISRC.</span>
+            </div>
+            <div className="serato-advanced__item">
+              <button className="btn-new-folder" onClick={() => void handleLoadSeratoTidal()} disabled={seratoLoading}>
+                {seratoLoading ? "Chargement..." : "Recharger analyses Serato TIDAL"}
+              </button>
+              <span>Recharge uniquement les analyses Serato locales.</span>
+            </div>
+          </div>
+        </details>
+        <input
+          ref={csvInputRef}
+          className="sr-only-file"
+          type="file"
+          accept=".csv,text/csv"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) void handleCsvFileSelected(file);
+          }}
+        />
+        <input
+          ref={suggestionCsvInputRef}
+          className="sr-only-file"
+          type="file"
+          accept=".csv,text/csv"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) void handleSuggestionCsvFileSelected(file);
+          }}
+        />
         {isrcDiagnostic && (
           <div className="serato-panel__debug">
             <span>Total playlist : {isrcDiagnostic.total}</span>
@@ -1131,6 +1742,11 @@ export function SortView({ onBack, playlistName, userId }: Props) {
           </div>
         )}
         {seratoMessage && <p className="serato-panel__message">{seratoMessage}</p>}
+        {suggestionsRestoredFromSession && (
+          <p className="serato-panel__message">
+            Suggestions Serato restaurees depuis la session. Aucune donnee n'a ete appliquee automatiquement.
+          </p>
+        )}
       </div>
 
       {seratoSuggestions.length > 0 && (
@@ -1142,16 +1758,41 @@ export function SortView({ onBack, playlistName, userId }: Props) {
                 Ces suggestions ne sont pas verifiees par ISRC. Une acceptation manuelle applique les donnees Serato, mais le morceau doit etre controle humainement.
               </p>
             </div>
+            <button className="track-action" onClick={handleResetSuggestionReview}>
+              Reinitialiser revue suggestions
+            </button>
           </div>
 
           <div className="serato-review__meta">
             <span>{suggestionReview.activeCount} a traiter</span>
             <span>{suggestionReview.ignoredCount} ignoree(s)</span>
+            <span>{suggestionManualAcceptedCount} acceptee(s) manuellement</span>
             <span>Fort : {suggestionReview.strongCount}</span>
             <span>Moyen : {suggestionReview.mediumCount}</span>
             <span>Faible : {suggestionReview.weakCount}</span>
             <span>{suggestionReview.visible.length} affichee(s) sur {suggestionReview.loadedCount} suggestion(s) chargee(s)</span>
           </div>
+
+          <div className="serato-review__bulk">
+            <span>Action groupee manuelle : seules les suggestions Fortes visibles seront acceptees comme Serato manuel.</span>
+            <button
+              className="btn-modal-confirm"
+              onClick={() => setBulkPreviewOpen(true)}
+              disabled={bulkStrongCandidates.length === 0 || bulkAccepting}
+            >
+              Accepter les suggestions fortes visibles ({bulkStrongCandidates.length})
+            </button>
+          </div>
+
+          {bulkAcceptSummary && (
+            <div className="serato-panel__debug">
+              <span>Groupe acceptees : {bulkAcceptSummary.accepted}</span>
+              <span>Deja liees : {bulkAcceptSummary.alreadyLinked}</span>
+              <span>tidalId introuvables : {bulkAcceptSummary.missingTidalIds}</span>
+              <span>Sans donnees Serato : {bulkAcceptSummary.missingSeratoData}</span>
+              <span>Verifiees ISRC : {bulkAcceptSummary.verifiedIsrc}</span>
+            </div>
+          )}
 
           <div className="serato-review__controls">
             <label className="serato-review__search">
@@ -1336,6 +1977,104 @@ export function SortView({ onBack, playlistName, userId }: Props) {
         </section>
       )}
 
+      {acceptedSeratoLinks.counts.total > 0 && (
+        <section className="serato-review serato-review--accepted">
+          <div className="serato-review__header">
+            <div>
+              <h3 className="serato-review__title">Liens Serato acceptes</h3>
+              <p className="serato-review__warning">
+                Audit local des liens Spotify -&gt; TIDAL appliques. Delier ou remplacer un lien ne modifie ni Serato ni Spotify.
+              </p>
+            </div>
+          </div>
+
+          <div className="serato-review__meta">
+            <span>Total liens Serato : {acceptedSeratoLinks.counts.total}</span>
+            <span>Manuels : {acceptedSeratoLinks.counts.manual}</span>
+            <span>Non verifies : {acceptedSeratoLinks.counts.unverified}</span>
+            <span>Verifies ISRC : {acceptedSeratoLinks.counts.verified}</span>
+            <span>Avec BPM/Camelot : {acceptedSeratoLinks.counts.withHarmonic}</span>
+            <span>Sans BPM/Camelot : {acceptedSeratoLinks.counts.withoutHarmonic}</span>
+          </div>
+
+          <div className="serato-review__controls">
+            <label className="serato-review__search">
+              Recherche
+              <span className="serato-review__search-box">
+                <input
+                  value={acceptedLinkSearchQuery}
+                  onChange={(event) => setAcceptedLinkSearchQuery(event.target.value)}
+                  placeholder="Titre, artiste, album, ISRC, tidalId..."
+                />
+                {acceptedLinkSearchQuery && (
+                  <button type="button" onClick={() => setAcceptedLinkSearchQuery("")} aria-label="Effacer la recherche">
+                    x
+                  </button>
+                )}
+              </span>
+            </label>
+            <label>
+              Filtre
+              <select value={acceptedLinkFilter} onChange={(event) => setAcceptedLinkFilter(event.target.value as AcceptedLinkFilter)}>
+                <option value="all">Tous</option>
+                <option value="manual">Manuels</option>
+                <option value="unverified">Non verifies</option>
+                <option value="verified">Verifies ISRC</option>
+                <option value="withHarmonic">Avec BPM/Camelot</option>
+                <option value="withoutHarmonic">Sans BPM/Camelot</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="serato-review__list serato-review__list--accepted">
+            {acceptedSeratoLinks.filtered.map((item) => (
+              <article key={`${item.track.id}:${item.link.tidalId}`} className="serato-suggestion serato-suggestion--accepted">
+                <div className="serato-suggestion__columns">
+                  <div className="serato-suggestion__side">
+                    <span className="serato-suggestion__label">Spotify</span>
+                    <strong>{item.track.name}</strong>
+                    <span>{artistLabel(item.track) || "Artiste --"}</span>
+                    <span>{item.track.album?.name || "Album --"}</span>
+                    <span>ISRC : {item.track.isrc || "--"}</span>
+                  </div>
+                  <div className="serato-suggestion__side">
+                    <span className="serato-suggestion__label">TIDAL / Serato</span>
+                    <strong>{item.link.tidalTitle || "Titre TIDAL --"}</strong>
+                    <span>{item.link.tidalArtist || "Artiste TIDAL --"}</span>
+                    <span>{item.link.tidalAlbum || "Album TIDAL --"}</span>
+                    <span>tidalId : {item.link.tidalId}</span>
+                    <span>BPM : {typeof item.track.bpm === "number" ? Math.round(item.track.bpm) : "--"}</span>
+                    <span>Key : {item.track.musicalKey || "--"}</span>
+                    <span>Camelot : {item.track.camelotKey || "--"}</span>
+                  </div>
+                </div>
+
+                <div className="serato-suggestion__actions">
+                  <span className={item.link.validationStatus === "linked_verified" ? "serato-suggestion__badge serato-suggestion__badge--verified" : "serato-suggestion__badge"}>
+                    {linkStatusLabel(item.link.validationStatus)}
+                  </span>
+                  <button className="track-action" onClick={() => handleOpenTidal(item.link.tidalId)}>
+                    Ouvrir TIDAL
+                  </button>
+                  <button className="track-action" onClick={() => void handleCopyTidalId(item.link.tidalId)}>
+                    Copier tidalId
+                  </button>
+                  <button className="track-action" onClick={() => handleUnlinkAcceptedSeratoLink(item)}>
+                    Delier
+                  </button>
+                  <button className="track-action" onClick={() => handleStartReplaceSeratoLink(item)}>
+                    Modifier / remplacer le tidalId
+                  </button>
+                </div>
+              </article>
+            ))}
+            {acceptedSeratoLinks.filtered.length === 0 && (
+              <p className="serato-review__empty">Aucun lien Serato accepte ne correspond aux filtres actifs.</p>
+            )}
+          </div>
+        </section>
+      )}
+
       {harmonicPlan && (
         <div className="harmonic-panel">
           <span>
@@ -1375,6 +2114,92 @@ export function SortView({ onBack, playlistName, userId }: Props) {
           )}
         </DragOverlay>
       </DndContext>
+
+      {bulkPreviewOpen && (
+        <div className="modal-backdrop" onClick={() => !bulkAccepting && setBulkPreviewOpen(false)}>
+          <div className="modal modal--bulk" onClick={(event) => event.stopPropagation()}>
+            <h3 className="modal__title">Accepter les suggestions fortes visibles</h3>
+            <p className="modal__warning">
+              Ces suggestions ne sont pas verifiees par ISRC. Elles seront acceptees comme liens manuels, sauf cas rare ou un ISRC TIDAL identique prouve la correspondance.
+            </p>
+            <p className="modal__hint">
+              {bulkStrongCandidates.length} suggestion(s) forte(s) visible(s) eligible(s). Apercu des 10 premieres :
+            </p>
+            <div className="bulk-preview-list">
+              {bulkStrongCandidates.slice(0, 10).map(({ suggestion, track }) => (
+                <div key={suggestion.id} className="bulk-preview-row">
+                  <span>
+                    <strong>{track?.name ?? suggestion.title}</strong> - {track ? artistLabel(track) : suggestion.artist} - {track?.album?.name ?? suggestion.album}
+                  </span>
+                  <span>
+                    <strong>{suggestion.tidalTitle}</strong> - {suggestion.tidalArtist} - {suggestion.tidalAlbum} - {suggestion.tidalId}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="modal__actions">
+              <button type="button" className="btn-modal-cancel" onClick={() => setBulkPreviewOpen(false)} disabled={bulkAccepting}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="btn-modal-confirm"
+                onClick={() => void handleConfirmBulkAcceptStrongSuggestions()}
+                disabled={bulkAccepting || bulkStrongCandidates.length === 0}
+              >
+                {bulkAccepting
+                  ? "Application..."
+                  : `Confirmer l'acceptation manuelle de ${bulkStrongCandidates.length} suggestions fortes`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {replaceSeratoLink && (() => {
+        const track = getTrack(replaceSeratoLink.trackId);
+        const currentLink = track ? seratoLinks[track.id] : undefined;
+        return (
+          <div className="modal-backdrop" onClick={() => !replaceSeratoLink.loading && setReplaceSeratoLink(null)}>
+            <form className="modal" onSubmit={(event) => void handleConfirmReplaceSeratoLink(event)} onClick={(event) => event.stopPropagation()}>
+              <h3 className="modal__title">Remplacer le lien Serato</h3>
+              <p className="modal__warning">
+                Le remplacement verifie que le nouveau tidalId existe dans les analyses Serato locales. Il ne modifie ni Serato ni Spotify.
+              </p>
+              <label className="modal__field">
+                <span className="modal__label">Morceau Spotify</span>
+                <span className="modal__readonly">{track?.name ?? "Morceau introuvable"}</span>
+              </label>
+              <label className="modal__field">
+                <span className="modal__label">tidalId actuel</span>
+                <span className="modal__readonly">{currentLink?.tidalId ?? "--"}</span>
+              </label>
+              <label className="modal__field">
+                <span className="modal__label">Nouveau tidalId</span>
+                <input
+                  className="modal__input"
+                  value={replaceSeratoLink.nextTidalId}
+                  onChange={(event) => setReplaceSeratoLink((state) => state ? { ...state, nextTidalId: event.target.value, error: null } : state)}
+                  placeholder="Ex. 123456789"
+                  autoFocus
+                />
+              </label>
+              <p className="modal__hint">
+                Le statut restera Serato manuel, sauf si un ISRC TIDAL connu est exactement identique a l'ISRC Spotify.
+              </p>
+              {replaceSeratoLink.error && <p className="modal__error">{replaceSeratoLink.error}</p>}
+              <div className="modal__actions">
+                <button type="button" className="btn-modal-cancel" onClick={() => setReplaceSeratoLink(null)} disabled={replaceSeratoLink.loading}>
+                  Annuler
+                </button>
+                <button type="submit" className="btn-modal-confirm" disabled={replaceSeratoLink.loading || !track}>
+                  {replaceSeratoLink.loading ? "Verification..." : "Verifier et remplacer"}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {showExportModal && (
         <ExportPlaylistModal
